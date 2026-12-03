@@ -1,10 +1,12 @@
 #!/bin/bash
-# Fetches one sample file and its checksum file from Nasdaq's sample directory (DATA.md).
+# Fetches one sample file from Nasdaq's sample directory.
 # Usage: scripts/fetch.sh development   (into $ITCH_DATA)
 #        scripts/fetch.sh final         (into $ITCH_FINAL; only after the development file passed)
-# Each file is one whole-file HTTPS request: no range requests, no retry loop. Any refusal stops the
-# script. If the MD5 differs from the checksum file, the data file is deleted and fetched once
-# more; if it differs again, the script stops.
+# One whole-file HTTPS GET: no range request, no retry; any HTTP status other than 200 stops the
+# script. The host answers 404 for the .md5sum files its directory lists, so they are not
+# requested: the size must equal the directory listing's, `itchbook check` verifies every gzip
+# member's CRC-32 and length (C2), and the MD5, SHA-256 and first-MiB SHA-256 computed here are
+# recorded beside the file.
 set -euo pipefail
 
 BASE=https://emi.nasdaq.com/ITCH
@@ -21,7 +23,7 @@ case "${1:-}" in
     URL="$BASE/Nasdaq%20ITCH/$NAME"
     SIZE=3524013057
     DEV=${ITCH_DATA:?set ITCH_DATA}/20191230.BX_ITCH_50.gz.fetch.txt
-    grep -q '^md5: match$' "$DEV" 2>/dev/null || { echo "fetch the development file first" >&2; exit 1; }
+    grep -q '^size: match$' "$DEV" 2>/dev/null || { echo "fetch the development file first" >&2; exit 1; }
     ;;
   *)
     echo "usage: fetch.sh development|final" >&2
@@ -31,31 +33,28 @@ esac
 
 mkdir -p "$DIR"
 cd "$DIR"
-get() { curl --fail --silent --show-error --proto '=https' --output "$2" "$1"; }
+if [ -e "$NAME" ]; then echo "$DIR/$NAME exists; not fetching it again" >&2; exit 1; fi
 
-[ -s "$NAME.md5sum" ] || get "$URL.md5sum" "$NAME.md5sum"
-EXPECTED=$(grep -oE '\b[0-9a-fA-F]{32}\b' "$NAME.md5sum" | head -1 | tr A-F a-f)
-[ -n "$EXPECTED" ] || { echo "no MD5 in $NAME.md5sum" >&2; exit 1; }
-
-for attempt in 1 2; do
-  [ -s "$NAME" ] || get "$URL" "$NAME"
-  ACTUAL=$(md5sum "$NAME" | cut -d' ' -f1)
-  [ "$ACTUAL" = "$EXPECTED" ] && break
-  echo "MD5 mismatch on attempt $attempt: expected $EXPECTED, got $ACTUAL" >&2
-  rm -f "$NAME"
-  [ "$attempt" = 2 ] && exit 1
-done
+START=$(date -u +%FT%TZ)
+STATUS=$(curl --silent --show-error --proto '=https' --output "$NAME.part" --write-out '%{http_code}' "$URL")
+if [ "$STATUS" != 200 ]; then
+  rm -f "$NAME.part"
+  echo "HTTP $STATUS for $URL; stopped" >&2
+  exit 1
+fi
+mv "$NAME.part" "$NAME"
 
 BYTES=$(stat -c %s "$NAME")
 {
   echo "file: $NAME"
   echo "url: $URL"
-  echo "checked_utc: $(date -u +%FT%TZ)"
+  echo "requested_utc: $START"
+  echo "http_status: $STATUS"
   echo "bytes: $BYTES (directory listing: $SIZE)"
-  echo "md5: match"
-  echo "md5_value: $ACTUAL"
+  [ "$BYTES" = "$SIZE" ] && echo "size: match" || echo "size: MISMATCH"
+  echo "md5: $(md5sum "$NAME" | cut -d' ' -f1)"
   echo "sha256: $(sha256sum "$NAME" | cut -d' ' -f1)"
   echo "sha256_first_mib: $(head -c 1048576 "$NAME" | sha256sum | cut -d' ' -f1)"
 } > "$NAME.fetch.txt"
 cat "$NAME.fetch.txt"
-[ "$BYTES" = "$SIZE" ] || { echo "size differs from the directory listing" >&2; exit 1; }
+[ "$BYTES" = "$SIZE" ] || { echo "size differs from the directory listing; stopped" >&2; exit 1; }
