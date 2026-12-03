@@ -31,6 +31,7 @@ add_library(itchbook_core
   src/app.cpp
   src/check.cpp
   src/completeness.cpp
+  src/dump.cpp
   src/guard.cpp
   src/handler.cpp
   src/gzip_reader.cpp
@@ -67,6 +68,7 @@ if(ITCHBOOK_BUILD_TESTS)
     tests/test_alloc_counter.cpp
     tests/test_book.cpp
     tests/test_check.cpp
+    tests/test_dump.cpp
     tests/test_endian.cpp
     tests/test_framing.cpp
     tests/test_guard.cpp

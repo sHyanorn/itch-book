@@ -97,8 +97,12 @@ TEST(Guard, CommandsRefuseBeforeWritingAnything) {
   const AppContext ctx{kUntagged, fingerprint_of(f.path()), dir + "/runs.jsonl", kSmall};
   EXPECT_EQ(run_app({"inflate", f.path(), "--out", dir + "/raw"}, ctx), 3);
   EXPECT_EQ(run_app({"check", f.path(), "--out", dir + "/check.json", "--market", "Q"}, ctx), 3);
+  EXPECT_EQ(
+      run_app({"dump", f.path(), "--symbols", "S1", "--out", dir + "/rows", "--market", "Q"}, ctx),
+      3);
   EXPECT_FALSE(std::filesystem::exists(dir + "/raw"));
   EXPECT_FALSE(std::filesystem::exists(dir + "/check.json"));
+  EXPECT_FALSE(std::filesystem::exists(dir + "/rows"));
   EXPECT_FALSE(std::filesystem::exists(dir + "/runs.jsonl"));
   std::filesystem::remove_all(dir);
 }
@@ -117,8 +121,13 @@ TEST(RunLog, ARunOnTheFinalFileWritesStartAndEndLines) {
   const AppContext ctx{kTagged, fingerprint_of(f.path()), dir + "/final/runs.jsonl", kSmall};
   ASSERT_EQ(run_app({"check", f.path(), "--out", dir + "/check.json", "--market", "Q"}, ctx), 0);
   ASSERT_EQ(run_app({"inflate", f.path(), "--out", dir + "/raw"}, ctx), 0);
+  ASSERT_EQ(
+      run_app({"dump", f.path(), "--symbols", "S1", "--out", dir + "/rows", "--market", "Q"}, ctx),
+      0);
   const auto log = lines(ctx.run_log);
-  ASSERT_EQ(log.size(), 4u);
+  ASSERT_EQ(log.size(), 6u);
+  EXPECT_NE(log[5].find("\"sha256\":\"" + sha256_file(dir + "/rows/S1.csv") + "\""),
+            std::string::npos);
   EXPECT_NE(log[0].find("\"event\":\"start\""), std::string::npos);
   EXPECT_NE(log[0].find("\"commit\":\"abc123\""), std::string::npos);
   EXPECT_NE(log[0].find("\"command\":[\"itchbook\",\"check\""), std::string::npos);

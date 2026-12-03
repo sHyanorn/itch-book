@@ -8,6 +8,7 @@
 #include <optional>
 
 #include "itchbook/check.hpp"
+#include "itchbook/dump.hpp"
 #include "itchbook/gzip_reader.hpp"
 
 namespace itchbook {
@@ -16,6 +17,8 @@ namespace {
 
 constexpr const char* kUsage =
     "usage: itchbook check FILE [--out PATH] [--market Q|B] [--levels map|sorted|array]\n"
+    "       itchbook dump FILE --symbols S1,S2,... --out DIR [--depth N] [--market Q|B]\n"
+    "                     [--levels map|sorted|array]\n"
     "       itchbook inflate FILE --out PATH\n";
 
 struct Args {
@@ -24,7 +27,19 @@ struct Args {
   std::optional<std::string> out;
   std::optional<char> market;  // the file's market code in Operational Halt messages
   LevelKind levels = LevelKind::kSorted;
+  std::vector<std::string> symbols;
+  std::size_t depth = 5;
 };
+
+std::vector<std::string> split(const std::string& s) {
+  std::vector<std::string> parts;
+  std::size_t start = 0;
+  for (std::size_t comma; (comma = s.find(',', start)) != std::string::npos; start = comma + 1) {
+    parts.push_back(s.substr(start, comma - start));
+  }
+  parts.push_back(s.substr(start));
+  return parts;
+}
 
 std::optional<Args> parse(const std::vector<std::string>& args) {
   if (args.size() < 2) return std::nullopt;
@@ -48,12 +63,23 @@ std::optional<Args> parse(const std::vector<std::string>& args) {
       } else {
         return std::nullopt;
       }
+    } else if (args[i] == "--symbols" && has_value) {
+      a.symbols = split(args[++i]);
+    } else if (args[i] == "--depth" && has_value) {
+      const std::string& v = args[++i];
+      if (v.empty() || v.size() > 2 || v.find_first_not_of("0123456789") != std::string::npos) {
+        return std::nullopt;
+      }
+      a.depth = std::stoul(v);
+      if (a.depth < 1 || a.depth > kMaxDepth) return std::nullopt;
     } else {
       return std::nullopt;
     }
   }
-  if (a.command == "inflate" && !a.out) return std::nullopt;
-  if (a.command != "check" && a.command != "inflate") return std::nullopt;
+  if ((a.command == "inflate" || a.command == "dump") && !a.out) return std::nullopt;
+  if (a.command == "dump" && a.symbols.empty()) return std::nullopt;
+  if (a.command != "dump" && (!a.symbols.empty() || a.depth != 5)) return std::nullopt;
+  if (a.command != "check" && a.command != "inflate" && a.command != "dump") return std::nullopt;
   return a;
 }
 
@@ -97,6 +123,22 @@ int check(const Args& a, const AppContext& ctx) {
   return r.completed() ? 0 : 1;
 }
 
+int dump(const Args& a, const AppContext& ctx, std::vector<std::string>& outputs) {
+  DumpOptions options{CheckOptions{ctx.handler, a.levels}, a.symbols, a.depth, *a.out};
+  options.check.handler.market = *market_of(a);
+  for (const std::string& s : a.symbols) {
+    outputs.push_back((std::filesystem::path(*a.out) / (s + ".csv")).string());
+  }
+  const DumpResult r = run_dump(a.file, options);
+  const std::string report = dump_report(r, a.file) + "\n";
+  write_all(stdout, report.data(), report.size(), "standard output");
+  if (!r.check.completed()) std::fprintf(stderr, "itchbook: %s\n", r.check.stop_reason.c_str());
+  for (const DumpedSymbol& s : r.symbols) {
+    if (s.locate == 0) std::fprintf(stderr, "itchbook: %s was never announced\n", s.symbol.c_str());
+  }
+  return r.completed() ? 0 : 1;
+}
+
 int inflate(const Args& a) {
   GzipReader gz(a.file);
   File f = open_out(*a.out);
@@ -123,7 +165,7 @@ int run_app(const std::vector<std::string>& args, const AppContext& ctx) {
     std::fputs(kUsage, stderr);
     return 2;
   }
-  if (a->command == "check" && !market_of(*a)) {
+  if (a->command != "inflate" && !market_of(*a)) {
     std::fputs("itchbook: cannot tell the market from the file name; give --market Q or B\n",
                stderr);
     return 2;
@@ -142,16 +184,21 @@ int run_app(const std::vector<std::string>& args, const AppContext& ctx) {
       log.emplace(ctx.run_log, ctx.build, command);
     }
     int status = 3;
+    std::vector<std::string> outputs;
+    if (a->command != "dump" && a->out) outputs.push_back(*a->out);
     try {
-      status = a->command == "check" ? check(*a, ctx) : inflate(*a);
+      if (a->command == "check") {
+        status = check(*a, ctx);
+      } else if (a->command == "dump") {
+        status = dump(*a, ctx, outputs);
+      } else {
+        status = inflate(*a);
+      }
     } catch (...) {
-      if (log)
-        log->finish(status,
-                    a->out ? std::vector<std::string>{*a->out} : std::vector<std::string>{});
+      if (log) log->finish(status, outputs);
       throw;
     }
-    if (log)
-      log->finish(status, a->out ? std::vector<std::string>{*a->out} : std::vector<std::string>{});
+    if (log) log->finish(status, outputs);
     return status;
   } catch (const std::exception& e) {
     std::fprintf(stderr, "itchbook: %s\n", e.what());

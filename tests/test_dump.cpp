@@ -1,0 +1,101 @@
+#include <gtest/gtest.h>
+
+#include <filesystem>
+#include <fstream>
+
+#include "itchbook/dump.hpp"
+#include "synth.hpp"
+
+namespace {
+
+using namespace itchbook;
+using namespace itchbook::test;
+
+std::vector<std::string> read_lines(const std::string& path) {
+  std::ifstream f(path);
+  std::vector<std::string> out;
+  for (std::string line; std::getline(f, line);) out.push_back(line);
+  return out;
+}
+
+struct Dumped {
+  DumpResult result;
+  std::vector<std::string> rows;  // S1's file, header first
+};
+
+Dumped dump_s1(const Stream& body, std::uint16_t locates = 2) {
+  TempFile f(gzip(Stream::session(body, locates).bytes));
+  const std::string dir = f.path() + ".d";
+  DumpOptions o{
+      CheckOptions{HandlerConfig{1 << 16, 1 << 17, 16 << 20, 256, 'Q', true}, LevelKind::kSorted},
+      {"S1"},
+      2,
+      dir};
+  Dumped d{run_dump(f.path(), o), {}};
+  d.rows = read_lines(dir + "/S1.csv");
+  std::filesystem::remove_all(dir);
+  return d;
+}
+
+TEST(Dump, WritesOneRowAfterEachBookMessageOfTheSymbol) {
+  Stream b;
+  b.add(1, 1, 'B', 100, 1'000'000, 10)
+      .add(2, 2, 'S', 50, 2'000'000, 11)  // another symbol: no row
+      .add_mpid(1, 3, 'S', 30, 1'010'000, 12)
+      .executed(1, 1, 40, 13)
+      .replace(1, 3, 4, 20, 1'020'000, 14)
+      .add(1, 5, 'B', 7, 990'000, 15)
+      .del(1, 9, 16)  // fails A1: a row with the book unchanged
+      .trade(1, 17);  // not a book message: no row
+  const Dumped d = dump_s1(b);
+  ASSERT_TRUE(d.result.completed());
+  ASSERT_EQ(d.result.symbols.size(), 1u);
+  EXPECT_EQ(d.result.symbols[0].locate, 1u);
+  EXPECT_EQ(d.result.symbols[0].rows, 6u);
+  const std::vector<std::string> want = {
+      "timestamp,type,ref,a2_crossed,1_bid_price,1_bid_shares,1_ask_price,1_ask_shares,"
+      "2_bid_price,2_bid_shares,2_ask_price,2_ask_shares",
+      "10,A,1,0,1000000,100,,,,,,",
+      "12,F,3,0,1000000,100,1010000,30,,,,",
+      "13,E,1,0,1000000,60,1010000,30,,,,",
+      "14,U,4,0,1000000,60,1020000,20,,,,",
+      "15,A,5,0,1000000,60,1020000,20,990000,7,,",
+      "16,D,9,0,1000000,60,1020000,20,990000,7,,",
+  };
+  EXPECT_EQ(d.rows, want);
+}
+
+TEST(Dump, FlagsAnExecutionThatFailedA2OnACrossedBook) {
+  Stream b;
+  b.trading_action(1, 'T')
+      .add(1, 1, 'B', 100, 1'000'000, 10)
+      .add(1, 2, 'B', 100, 990'000, 11)
+      .add(1, 3, 'S', 100, 980'000, 12)  // the book is now crossed
+      .executed(1, 2, 10, 13)            // not at the best bid: K3 if the references agree
+      .executed(1, 1, 10, 14);           // at the best bid: passes A2
+  const Dumped d = dump_s1(b, 1);
+  ASSERT_TRUE(d.result.completed());
+  EXPECT_EQ(d.result.check.book.ra[1].crossed, 1u);
+  ASSERT_EQ(d.rows.size(), 6u);
+  EXPECT_EQ(d.rows[4], "13,E,2,1,1000000,100,980000,100,990000,90,,");
+  EXPECT_EQ(d.rows[5], "14,E,1,0,1000000,90,980000,100,990000,90,,");
+}
+
+TEST(Dump, ReportsASymbolNeverAnnounced) {
+  TempFile f(gzip(Stream::session(Stream{}).bytes));
+  const std::string dir = f.path() + ".d";
+  DumpOptions o{
+      CheckOptions{HandlerConfig{1 << 16, 1 << 17, 16 << 20, 256, 'Q', true}, LevelKind::kSorted},
+      {"S1", "NONE"},
+      5,
+      dir};
+  const DumpResult r = run_dump(f.path(), o);
+  EXPECT_TRUE(r.check.completed());
+  EXPECT_FALSE(r.completed());
+  EXPECT_EQ(r.symbols[0].locate, 1u);
+  EXPECT_EQ(r.symbols[1].locate, 0u);
+  EXPECT_EQ(read_lines(dir + "/NONE.csv").size(), 1u);  // the header only
+  std::filesystem::remove_all(dir);
+}
+
+}  // namespace

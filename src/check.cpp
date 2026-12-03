@@ -1,11 +1,8 @@
 #include "itchbook/check.hpp"
 
 #include <algorithm>
-#include <memory>
 #include <numeric>
 
-#include "itchbook/frame_reader.hpp"
-#include "itchbook/gzip_reader.hpp"
 #include "itchbook/json.hpp"
 
 namespace itchbook {
@@ -67,81 +64,20 @@ const char* to_string(LevelKind k) noexcept {
   return "sorted";
 }
 
-namespace {
-
-template <template <class> class L>
-void read_file(CheckResult& r, const std::string& path, const HandlerConfig& config) {
-  auto handler = std::make_unique<Handler<L>>(config);
-  GzipReader gz(path);
-  FrameReader<GzipReader> frames(gz);
-  try {
-    while (frames.next_block([&](std::uint64_t off, const std::uint8_t* p, std::size_t len) {
-      r.completeness.on_frame(off, p, len);  // checks the length first (C1)
-      if (len > 0) handler->on_payload(off, p, len);
-    })) {
-    }
-    if (gz.members() == 0) throw GzipError("no gzip member in the input");
-    r.c1 = Status::kMet;
-    r.c2 = Status::kMet;
-    r.c3 = r.completeness.c3_met() ? Status::kMet : Status::kNotMet;
-    r.c5 = r.completeness.c5_met() ? Status::kMet : Status::kNotMet;
-  } catch (const FrameError& e) {
-    r.c1 = Status::kNotMet;  // C1 stops the run; C2 to C6 are then not run
-    r.stop_reason = e.what();
-  } catch (const GzipError& e) {
-    r.c2 = Status::kNotMet;
-    r.stop_reason = e.what();
-  } catch (const TruncatedStream& e) {
-    r.c2 = Status::kNotMet;
-    r.stop_reason = e.what();
-  } catch (const DataError& e) {
-    r.stop_reason = e.what();
-  } catch (const CapacityError& e) {
-    r.stop_reason = e.what();
-  } catch (const InvariantError& e) {
-    r.stop_reason = std::string("invariant broken: ") + e.what();
-  }
-  r.input_bytes = gz.compressed_bytes();
-  r.stream_bytes = frames.stream_bytes();
-  r.gzip_members = gz.members();
-  BookResult& b = r.book;
-  b.a1 = handler->a1;
-  b.ra = handler->ra;
-  b.c_counts = handler->c_counts;
-  b.a3_head = handler->a3_head;
-  b.peak_live = handler->pool().peak();
-  b.live_at_end = handler->pool().live();
-  b.zero_share_orders = handler->zero_share_orders;
-  b.digests.assign(handler->digests.begin(),
-                   handler->digests.begin() + static_cast<std::ptrdiff_t>(handler->digest_count));
-}
-
-}  // namespace
-
 CheckResult run_check(const std::string& path, const CheckOptions& options) {
   CheckResult r;
-  r.book.levels = options.levels;
-  switch (options.levels) {
-    case LevelKind::kMap:
-      read_file<MapLevels>(r, path, options.handler);
-      break;
-    case LevelKind::kSorted:
-      read_file<SortedLevels>(r, path, options.handler);
-      break;
-    case LevelKind::kArray:
-      read_file<ArrayLevels>(r, path, options.handler);
-      break;
-  }
+  read_file(r, path, options,
+            [](const auto&, const Completeness&, const std::uint8_t*, std::size_t) {});
   return r;
 }
-
-namespace {
 
 std::string trimmed(const Symbol& s) {
   std::string t(s.begin(), s.end());
   while (!t.empty() && t.back() == ' ') t.pop_back();
   return t;
 }
+
+namespace {
 
 std::string type_name(char t) { return std::string(1, t); }
 

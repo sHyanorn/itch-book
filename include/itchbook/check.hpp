@@ -4,10 +4,14 @@
 // section 9.
 
 #include <cstdint>
+#include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "itchbook/completeness.hpp"
+#include "itchbook/frame_reader.hpp"
+#include "itchbook/gzip_reader.hpp"
 #include "itchbook/handler.hpp"
 
 namespace itchbook {
@@ -65,5 +69,78 @@ struct CheckResult {
 
 CheckResult run_check(const std::string& path, const CheckOptions& options);
 std::string check_report(const CheckResult& r, const std::string& path);
+std::string trimmed(const Symbol& s);  // the symbol without its padding spaces
+
+namespace detail {
+
+template <template <class> class L, class After>
+void read_with(CheckResult& r, const std::string& path, const HandlerConfig& config, After& after) {
+  auto handler = std::make_unique<Handler<L>>(config);
+  GzipReader gz(path);
+  FrameReader<GzipReader> frames(gz);
+  try {
+    while (frames.next_block([&](std::uint64_t off, const std::uint8_t* p, std::size_t len) {
+      r.completeness.on_frame(off, p, len);  // checks the length first (C1)
+      if (len == 0) return;
+      handler->on_payload(off, p, len);
+      after(std::as_const(*handler), std::as_const(r.completeness), p, len);
+    })) {
+    }
+    if (gz.members() == 0) throw GzipError("no gzip member in the input");
+    r.c1 = Status::kMet;
+    r.c2 = Status::kMet;
+    r.c3 = r.completeness.c3_met() ? Status::kMet : Status::kNotMet;
+    r.c5 = r.completeness.c5_met() ? Status::kMet : Status::kNotMet;
+  } catch (const FrameError& e) {
+    r.c1 = Status::kNotMet;  // C1 stops the run; C2 to C6 are then not run
+    r.stop_reason = e.what();
+  } catch (const GzipError& e) {
+    r.c2 = Status::kNotMet;
+    r.stop_reason = e.what();
+  } catch (const TruncatedStream& e) {
+    r.c2 = Status::kNotMet;
+    r.stop_reason = e.what();
+  } catch (const DataError& e) {
+    r.stop_reason = e.what();
+  } catch (const CapacityError& e) {
+    r.stop_reason = e.what();
+  } catch (const InvariantError& e) {
+    r.stop_reason = std::string("invariant broken: ") + e.what();
+  }
+  r.input_bytes = gz.compressed_bytes();
+  r.stream_bytes = frames.stream_bytes();
+  r.gzip_members = gz.members();
+  BookResult& b = r.book;
+  b.a1 = handler->a1;
+  b.ra = handler->ra;
+  b.c_counts = handler->c_counts;
+  b.a3_head = handler->a3_head;
+  b.peak_live = handler->pool().peak();
+  b.live_at_end = handler->pool().live();
+  b.zero_share_orders = handler->zero_share_orders;
+  b.digests.assign(handler->digests.begin(),
+                   handler->digests.begin() + static_cast<std::ptrdiff_t>(handler->digest_count));
+}
+
+}  // namespace detail
+
+// Reads the file as run_check does, calling after(handler, completeness, payload, len) once each
+// message has been applied. The handler's type depends on options.levels, so after is generic.
+template <class After>
+void read_file(CheckResult& r, const std::string& path, const CheckOptions& options,
+               After&& after) {
+  r.book.levels = options.levels;
+  switch (options.levels) {
+    case LevelKind::kMap:
+      detail::read_with<MapLevels>(r, path, options.handler, after);
+      break;
+    case LevelKind::kSorted:
+      detail::read_with<SortedLevels>(r, path, options.handler, after);
+      break;
+    case LevelKind::kArray:
+      detail::read_with<ArrayLevels>(r, path, options.handler, after);
+      break;
+  }
+}
 
 }  // namespace itchbook
