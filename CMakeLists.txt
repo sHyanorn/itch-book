@@ -21,6 +21,7 @@ target_compile_options(itchbook_warnings INTERFACE -Wall -Wextra -Wpedantic -Wsh
 add_library(itchbook_core
   src/gzip_reader.cpp
   src/messages.cpp
+  src/sha256.cpp
   src/timer.cpp
 )
 target_include_directories(itchbook_core PUBLIC include)
@@ -39,6 +40,7 @@ if(ITCHBOOK_BUILD_TESTS)
     tests/test_endian.cpp
     tests/test_framing.cpp
     tests/test_messages.cpp
+    tests/test_sha256.cpp
   )
   target_link_libraries(itchbook_tests PRIVATE itchbook_core itchbook_warnings GTest::gtest_main)
   # Count calls to the C allocation functions as well (tests/alloc_counter.cpp).
