@@ -27,8 +27,11 @@ add_custom_target(itchbook_build_info
   BYPRODUCTS ${ITCHBOOK_BUILD_INFO}
   VERBATIM)
 
+string(TOUPPER "${CMAKE_BUILD_TYPE}" ITCHBOOK_BUILD_TYPE_UPPER)
+string(STRIP "${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${ITCHBOOK_BUILD_TYPE_UPPER}}" ITCHBOOK_CXX_FLAGS)
 add_library(itchbook_core
   src/app.cpp
+  src/bench.cpp
   src/check.cpp
   src/completeness.cpp
   src/dump.cpp
@@ -46,7 +49,10 @@ target_include_directories(itchbook_core PUBLIC include)
 target_link_libraries(itchbook_core PUBLIC ${ITCHBOOK_ZLIB_TARGET} PRIVATE itchbook_warnings)
 target_compile_definitions(itchbook_core
   PUBLIC $<$<BOOL:${ITCHBOOK_DECODE_PACKED}>:ITCHBOOK_DECODE_PACKED>
-  PRIVATE ITCHBOOK_RUN_LOG="${CMAKE_SOURCE_DIR}/bench-results/final/runs.jsonl")
+  PRIVATE ITCHBOOK_RUN_LOG="${CMAKE_SOURCE_DIR}/bench-results/final/runs.jsonl"
+          # The build type and its compiler flags, recorded in every benchmark result (6.1).
+          ITCHBOOK_BUILD_TYPE="${CMAKE_BUILD_TYPE}"
+          ITCHBOOK_CXX_FLAGS="${ITCHBOOK_CXX_FLAGS}")
 
 add_executable(itchbook src/main.cpp)
 target_link_libraries(itchbook PRIVATE itchbook_core itchbook_warnings)
@@ -66,6 +72,7 @@ if(ITCHBOOK_BUILD_TESTS)
   add_executable(itchbook_tests
     tests/alloc_counter.cpp
     tests/test_alloc_counter.cpp
+    tests/test_bench.cpp
     tests/test_book.cpp
     tests/test_check.cpp
     tests/test_distance.cpp

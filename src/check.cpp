@@ -152,19 +152,23 @@ void write_book(Json& j, const CheckResult& r) {
     j.end_object();
   }
   j.end_array();
+  write_digests(j, b.digests);
+  j.end_object();
+}
+
+}  // namespace
+
+void write_digests(Json& j, const std::vector<EventDigest>& digests) {
   j.begin_array("digests");
   constexpr char kHex[] = "0123456789abcdef";
-  for (const EventDigest& d : b.digests) {
+  for (const EventDigest& d : digests) {
     std::string hex(16, '0');
     for (int i = 0; i < 16; ++i)
       hex[static_cast<std::size_t>(15 - i)] = kHex[(d.digest >> (4 * i)) & 0xF];
     j.begin_object().value("event", std::string(1, d.event)).value("digest", hex).end_object();
   }
   j.end_array();
-  j.end_object();
 }
-
-}  // namespace
 
 std::string check_report(const CheckResult& r, const std::string& path) {
   const Completeness& c = r.completeness;

@@ -71,6 +71,10 @@ CheckResult run_check(const std::string& path, const CheckOptions& options);
 std::string check_report(const CheckResult& r, const std::string& path);
 std::string trimmed(const Symbol& s);  // the symbol without its padding spaces
 
+class Json;
+// The state digests as the array "digests" of {event, digest in 16 hex digits}.
+void write_digests(Json& j, const std::vector<EventDigest>& digests);
+
 namespace detail {
 
 template <template <class> class L, class After>

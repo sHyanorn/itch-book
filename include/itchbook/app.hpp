@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 
+#include "itchbook/bench.hpp"
 #include "itchbook/build_info.hpp"
 #include "itchbook/guard.hpp"
 #include "itchbook/handler.hpp"
@@ -15,6 +16,7 @@ struct AppContext {
   FileFingerprint final_file;
   std::string run_log;  // bench-results/final/runs.jsonl of the source tree
   HandlerConfig handler{};
+  BenchSettings bench{};
 };
 
 AppContext default_context();

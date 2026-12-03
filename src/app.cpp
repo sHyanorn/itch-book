@@ -1,5 +1,7 @@
 #include "itchbook/app.hpp"
 
+#include <algorithm>
+#include <bit>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -7,6 +9,7 @@
 #include <memory>
 #include <optional>
 
+#include "itchbook/bench.hpp"
 #include "itchbook/check.hpp"
 #include "itchbook/dump.hpp"
 #include "itchbook/gzip_reader.hpp"
@@ -19,7 +22,11 @@ constexpr const char* kUsage =
     "usage: itchbook check FILE [--out PATH] [--market Q|B] [--levels map|sorted|array]\n"
     "       itchbook dump FILE --symbols S1,S2,... --out DIR [--depth N] [--market Q|B]\n"
     "                     [--levels map|sorted|array]\n"
-    "       itchbook inflate FILE --out PATH\n";
+    "       itchbook inflate FILE --out PATH\n"
+    "       itchbook bench FILE --mode inflate|decode|handler|latency|handler-memory --out PATH\n"
+    "                      [--peak N] [--levels map|sorted|array] [--market Q|B]\n"
+    "                      (--peak, the correctness run's peak of live orders, is required in\n"
+    "                      the modes with a book, and --levels applies only to them)\n";
 
 struct Args {
   std::string command;
@@ -27,9 +34,15 @@ struct Args {
   std::optional<std::string> out;
   std::optional<char> market;  // the file's market code in Operational Halt messages
   LevelKind levels = LevelKind::kSorted;
+  bool levels_given = false;
   std::vector<std::string> symbols;
   std::size_t depth = 5;
+  std::optional<BenchMode> mode;
+  std::optional<std::uint32_t> peak;
 };
+
+// Peaks up to 2^30, so that the pool and the index, twice its size, fit 32 bits.
+constexpr std::uint32_t kMaxPeak = std::uint32_t{1} << 30;
 
 std::vector<std::string> split(const std::string& s) {
   std::vector<std::string> parts;
@@ -63,6 +76,22 @@ std::optional<Args> parse(const std::vector<std::string>& args) {
       } else {
         return std::nullopt;
       }
+      a.levels_given = true;
+    } else if (args[i] == "--mode" && has_value) {
+      const std::string& v = args[++i];
+      for (const BenchMode m : {BenchMode::kInflate, BenchMode::kDecode, BenchMode::kHandler,
+                                BenchMode::kLatency, BenchMode::kHandlerMemory}) {
+        if (v == to_string(m)) a.mode = m;
+      }
+      if (!a.mode) return std::nullopt;
+    } else if (args[i] == "--peak" && has_value) {
+      const std::string& v = args[++i];
+      if (v.empty() || v.size() > 10 || v.find_first_not_of("0123456789") != std::string::npos) {
+        return std::nullopt;
+      }
+      const std::uint64_t peak = std::stoull(v);
+      if (peak < 1 || peak > kMaxPeak) return std::nullopt;
+      a.peak = static_cast<std::uint32_t>(peak);
     } else if (args[i] == "--symbols" && has_value) {
       a.symbols = split(args[++i]);
     } else if (args[i] == "--depth" && has_value) {
@@ -76,11 +105,28 @@ std::optional<Args> parse(const std::vector<std::string>& args) {
       return std::nullopt;
     }
   }
-  if ((a.command == "inflate" || a.command == "dump") && !a.out) return std::nullopt;
+  if ((a.command == "inflate" || a.command == "dump" || a.command == "bench") && !a.out) {
+    return std::nullopt;
+  }
   if (a.command == "dump" && a.symbols.empty()) return std::nullopt;
   if (a.command != "dump" && (!a.symbols.empty() || a.depth != 5)) return std::nullopt;
-  if (a.command != "check" && a.command != "inflate" && a.command != "dump") return std::nullopt;
+  if (a.command == "bench") {
+    if (!a.mode) return std::nullopt;
+    if (has_book(*a.mode) != a.peak.has_value()) return std::nullopt;
+    if (!has_book(*a.mode) && a.levels_given) return std::nullopt;
+  } else if (a.mode || a.peak) {
+    return std::nullopt;
+  }
+  if (a.command != "check" && a.command != "inflate" && a.command != "dump" &&
+      a.command != "bench") {
+    return std::nullopt;
+  }
   return a;
+}
+
+// Whether the command applies Operational Halt messages, which need the file's market code.
+bool needs_market(const Args& a) {
+  return a.command == "check" || a.command == "dump" || (a.mode && has_book(*a.mode));
 }
 
 struct FileCloser {
@@ -161,9 +207,40 @@ int inflate(const Args& a) {
   return 0;
 }
 
+int bench(const Args& a, const AppContext& ctx) {
+  BenchOptions options{*a.mode, a.levels, ctx.handler, ctx.bench};
+  if (has_book(*a.mode)) {
+    // Pool and index sized from the correctness run's peak (D007), the index at most half full.
+    options.handler.market = *market_of(a);
+    options.handler.orders = std::bit_ceil(*a.peak);
+    options.handler.index_slots = std::max<std::uint32_t>(8, 2 * options.handler.orders);
+    options.handler.check_invariants_at_events = false;
+  }
+  BenchResult r;
+  try {
+    r = run_bench(a.file, options);
+  } catch (const FrameError& e) {
+    std::fprintf(stderr, "itchbook: %s\n", e.what());
+    return 1;
+  } catch (const GzipError& e) {
+    std::fprintf(stderr, "itchbook: %s\n", e.what());
+    return 1;
+  } catch (const TruncatedStream& e) {
+    std::fprintf(stderr, "itchbook: %s\n", e.what());
+    return 1;
+  }
+  const std::string report = bench_report(r, a.file) + "\n";
+  File f = open_out(*a.out);
+  write_all(f.get(), report.data(), report.size(), *a.out);
+  if (std::fclose(f.release()) != 0) throw std::runtime_error("cannot write " + *a.out);
+  return 0;
+}
+
 }  // namespace
 
-AppContext default_context() { return {kBuildInfo, kFinalFile, ITCHBOOK_RUN_LOG, HandlerConfig{}}; }
+AppContext default_context() {
+  return {kBuildInfo, kFinalFile, ITCHBOOK_RUN_LOG, HandlerConfig{}, BenchSettings{}};
+}
 
 int run_app(const std::vector<std::string>& args, const AppContext& ctx) {
   const auto a = parse(args);
@@ -171,7 +248,7 @@ int run_app(const std::vector<std::string>& args, const AppContext& ctx) {
     std::fputs(kUsage, stderr);
     return 2;
   }
-  if (a->command != "inflate" && !market_of(*a)) {
+  if (needs_market(*a) && !market_of(*a)) {
     std::fputs("itchbook: cannot tell the market from the file name; give --market Q or B\n",
                stderr);
     return 2;
@@ -181,6 +258,11 @@ int run_app(const std::vector<std::string>& args, const AppContext& ctx) {
     if (final_file && !a->out) {
       // The run log records the SHA-256 of every output, so the report must go to a file.
       std::fputs("itchbook: on the final file, check needs --out PATH\n", stderr);
+      return 2;
+    }
+    if (final_file && a->mode == BenchMode::kHandlerMemory) {
+      std::fputs("itchbook: handler-memory runs only on the development file (PROTOCOL.md 6.3)\n",
+                 stderr);
       return 2;
     }
     std::optional<RunLog> log;
@@ -197,6 +279,8 @@ int run_app(const std::vector<std::string>& args, const AppContext& ctx) {
         status = check(*a, ctx);
       } else if (a->command == "dump") {
         status = dump(*a, ctx, outputs);
+      } else if (a->command == "bench") {
+        status = bench(*a, ctx);
       } else {
         status = inflate(*a);
       }

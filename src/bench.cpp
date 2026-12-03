@@ -1,0 +1,332 @@
+#include "itchbook/bench.hpp"
+
+#include <sched.h>
+#include <unistd.h>
+#include <zlib.h>
+
+#include <fstream>
+#include <memory>
+#include <numeric>
+#include <sstream>
+#include <stdexcept>
+#include <utility>
+
+#include "itchbook/build_info.hpp"
+#include "itchbook/frame_reader.hpp"
+#include "itchbook/guard.hpp"
+#include "itchbook/gzip_reader.hpp"
+#include "itchbook/json.hpp"
+#include "itchbook/timer.hpp"
+
+namespace itchbook {
+
+const char* to_string(BenchMode m) noexcept {
+  switch (m) {
+    case BenchMode::kInflate:
+      return "inflate";
+    case BenchMode::kDecode:
+      return "decode";
+    case BenchMode::kHandler:
+      return "handler";
+    case BenchMode::kLatency:
+      return "latency";
+    case BenchMode::kHandlerMemory:
+      return "handler-memory";
+  }
+  return "handler";
+}
+
+std::uint64_t cycles_to_ns(std::uint64_t cycles, std::uint64_t hz) noexcept {
+  __extension__ using u128 = unsigned __int128;
+  return hz == 0 ? 0 : static_cast<std::uint64_t>(u128{cycles} * 1'000'000'000u / hz);
+}
+
+std::uint64_t per_second(std::uint64_t messages, std::uint64_t cycles, std::uint64_t hz) noexcept {
+  __extension__ using u128 = unsigned __int128;
+  return cycles == 0 ? 0 : static_cast<std::uint64_t>(u128{messages} * hz / cycles);
+}
+
+namespace {
+
+// Makes the compiler keep every field of m, as if the bytes at &m were read here.
+template <class T>
+void keep(const T& m) noexcept {
+  asm volatile("" : : "r"(&m) : "memory");
+}
+
+void require_invariant_tsc(const std::string& cpuinfo) {
+  std::ifstream f(cpuinfo);
+  if (!f) throw std::runtime_error("cannot read " + cpuinfo);
+  for (std::string line; std::getline(f, line);) {
+    if (line.rfind("flags", 0) != 0) continue;
+    std::istringstream words(line.substr(line.find(':') + 1));
+    bool constant = false, nonstop = false;
+    for (std::string w; words >> w;) {
+      constant = constant || w == "constant_tsc";
+      nonstop = nonstop || w == "nonstop_tsc";
+    }
+    if (constant && nonstop) return;
+    break;
+  }
+  throw std::runtime_error(cpuinfo +
+                           " lacks constant_tsc or nonstop_tsc; the counter cannot time runs "
+                           "(PROTOCOL.md 6.4)");
+}
+
+// Busy ticks by vCPU from /proc/stat: user, nice, system, irq and softirq.
+std::vector<std::uint64_t> busy_ticks(const std::string& proc_stat) {
+  std::ifstream f(proc_stat);
+  if (!f) throw std::runtime_error("cannot read " + proc_stat);
+  std::vector<std::uint64_t> busy;
+  for (std::string line; std::getline(f, line);) {
+    if (line.rfind("cpu", 0) != 0 || line.size() < 4 || line[3] < '0' || line[3] > '9') continue;
+    std::istringstream in(line.substr(3));
+    std::size_t cpu = 0;
+    std::uint64_t t[7] = {};
+    in >> cpu;
+    for (std::uint64_t& v : t) in >> v;
+    if (!in) throw std::runtime_error("cannot parse " + proc_stat + ": " + line);
+    if (busy.size() <= cpu) busy.resize(cpu + 1);
+    busy[cpu] = t[0] + t[1] + t[2] + t[5] + t[6];
+  }
+  return busy;
+}
+
+std::vector<std::uint32_t> pinned_vcpus() {
+  cpu_set_t set;
+  CPU_ZERO(&set);
+  if (sched_getaffinity(0, sizeof set, &set) != 0) throw std::runtime_error("sched_getaffinity");
+  std::vector<std::uint32_t> cpus;
+  for (std::uint32_t i = 0; i < CPU_SETSIZE; ++i) {
+    if (CPU_ISSET(i, &set)) cpus.push_back(i);
+  }
+  return cpus;
+}
+
+void time_inflate(BenchResult& r, const std::string& path) {
+  GzipReader gz(path);
+  std::vector<std::uint8_t> buf(std::size_t{1} << 20);
+  const std::uint64_t t0 = read_tsc();
+  for (std::size_t n; (n = gz.read(buf.data(), buf.size())) > 0;) r.stream_bytes += n;
+  r.cycles = read_tsc() - t0;
+  if (gz.members() == 0) throw GzipError("no gzip member in the input");
+  r.input_bytes = gz.compressed_bytes();
+}
+
+void time_decode(BenchResult& r, const std::string& path) {
+  GzipReader gz(path);
+  FrameReader<GzipReader> frames(gz);
+  const auto visit = [&r](const auto& m) {
+    keep(m);
+    ++r.by_type[kTypeIndex[static_cast<unsigned char>(m.h.type)]];
+  };
+  while (frames.fill() > 0) {
+    const std::uint64_t t0 = read_tsc();
+    frames.parse([&](std::uint64_t off, const std::uint8_t* p, std::size_t len) {
+      if (len > 0) dispatch(p, len, off, visit);
+    });
+    r.cycles += read_tsc() - t0;
+  }
+  if (gz.members() == 0) throw GzipError("no gzip member in the input");
+  r.messages = std::accumulate(r.by_type.begin(), r.by_type.end(), std::uint64_t{0});
+  r.stream_bytes = frames.stream_bytes();
+  r.input_bytes = gz.compressed_bytes();
+}
+
+// Framing, decoding and the book are timed block by block; in latency mode each message as well.
+template <bool kPerMessage, template <class> class L, class Source>
+void time_frames(BenchResult& r, Handler<L>& handler, FrameReader<Source>& frames) {
+  while (frames.fill() > 0) {
+    const std::uint64_t t0 = read_tsc();
+    frames.parse([&](std::uint64_t off, const std::uint8_t* p, std::size_t len) {
+      if (len == 0) return;
+      if constexpr (kPerMessage) {
+        const std::uint64_t a = read_tsc();
+        handler.on_payload(off, p, len);
+        const std::uint64_t d = read_tsc() - a;
+        r.latency[kTypeIndex[p[0]]].add(d);
+        r.latency.back().add(d);
+      } else {
+        handler.on_payload(off, p, len);
+      }
+      ++r.messages;
+    });
+    r.cycles += read_tsc() - t0;
+  }
+  r.stream_bytes = frames.stream_bytes();
+}
+
+template <template <class> class L>
+void time_book(BenchResult& r, const std::string& path, const BenchOptions& o) {
+  auto handler = std::make_unique<Handler<L>>(o.handler);
+  if (o.mode == BenchMode::kLatency) r.latency.resize(kMessageTypes.size() + 1);
+  const std::uint64_t open_ns = monotonic_ns();
+  GzipReader gz(path);
+  if (o.mode == BenchMode::kHandlerMemory) {
+    std::vector<std::uint8_t> all;  // decompressed before timing
+    constexpr std::size_t kStep = std::size_t{1} << 20;
+    for (std::size_t n = kStep; n == kStep;) {
+      const std::size_t at = all.size();
+      all.resize(at + kStep);
+      n = gz.read(all.data() + at, kStep);
+      all.resize(at + n);
+    }
+    MemorySource source(all.data(), all.size());
+    FrameReader<MemorySource> frames(source);
+    time_frames<false>(r, *handler, frames);
+  } else {
+    FrameReader<GzipReader> frames(gz);
+    if (o.mode == BenchMode::kLatency) {
+      time_frames<true>(r, *handler, frames);
+    } else {
+      time_frames<false>(r, *handler, frames);
+    }
+  }
+  r.wall_ns = monotonic_ns() - open_ns;
+  if (gz.members() == 0) throw GzipError("no gzip member in the input");
+  r.input_bytes = gz.compressed_bytes();
+  r.digests.assign(handler->digests.begin(),
+                   handler->digests.begin() + static_cast<std::ptrdiff_t>(handler->digest_count));
+}
+
+}  // namespace
+
+BenchResult run_bench(const std::string& path, const BenchOptions& o) {
+  require_invariant_tsc(o.settings.cpuinfo);
+  BenchResult r;
+  r.mode = o.mode;
+  r.levels = o.levels;
+  r.start_utc = utc_now();
+  r.pinned = pinned_vcpus();
+  const std::vector<std::uint64_t> busy0 = busy_ticks(o.settings.proc_stat);
+  const std::uint64_t run0 = monotonic_ns();
+
+  r.hz_before = calibrate_tsc_hz(o.settings.calibration_ns);
+  r.empty_regions = o.settings.empty_regions;
+  for (std::uint64_t i = 0; i < r.empty_regions; ++i) {
+    const std::uint64_t t0 = read_tsc();
+    r.empty.add(read_tsc() - t0);
+  }
+  switch (o.mode) {
+    case BenchMode::kInflate:
+      time_inflate(r, path);
+      break;
+    case BenchMode::kDecode:
+      time_decode(r, path);
+      break;
+    case BenchMode::kHandler:
+    case BenchMode::kLatency:
+    case BenchMode::kHandlerMemory:
+      switch (o.levels) {
+        case LevelKind::kMap:
+          time_book<MapLevels>(r, path, o);
+          break;
+        case LevelKind::kSorted:
+          time_book<SortedLevels>(r, path, o);
+          break;
+        case LevelKind::kArray:
+          time_book<ArrayLevels>(r, path, o);
+          break;
+      }
+      break;
+  }
+  r.hz_after = calibrate_tsc_hz(o.settings.calibration_ns);
+
+  r.run_ns = monotonic_ns() - run0;
+  const std::vector<std::uint64_t> busy1 = busy_ticks(o.settings.proc_stat);
+  for (std::size_t cpu = 0; cpu < busy1.size() && cpu < busy0.size(); ++cpu) {
+    bool pinned = false;
+    for (const std::uint32_t p : r.pinned) pinned = pinned || p == cpu;
+    if (!pinned) r.other_busy_ticks += busy1[cpu] - busy0[cpu];
+  }
+  r.ticks_per_second = static_cast<std::uint64_t>(sysconf(_SC_CLK_TCK));
+  r.end_utc = utc_now();
+  return r;
+}
+
+namespace {
+
+std::string inflate_library() {
+#ifdef ZLIBNG_VERSION
+  return std::string("zlib-ng ") + ZLIBNG_VERSION;
+#else
+  return std::string("zlib ") + ZLIB_VERSION;
+#endif
+}
+
+void write_times(Json& j, const CycleHistogram& h, std::uint64_t hz) {
+  static constexpr std::pair<const char*, std::uint32_t> kPercentiles[] = {{"p50_ns", 500'000},
+                                                                           {"p90_ns", 900'000},
+                                                                           {"p99_ns", 990'000},
+                                                                           {"p99_9_ns", 999'000},
+                                                                           {"p99_99_ns", 999'900}};
+  j.value("count", h.count());
+  for (const auto& [name, per_million] : kPercentiles) {
+    j.value(name, cycles_to_ns(h.percentile(per_million), hz));
+  }
+  j.value("max_ns", cycles_to_ns(h.max(), hz));
+}
+
+}  // namespace
+
+std::string bench_report(const BenchResult& r, const std::string& path) {
+  const std::uint64_t hz = r.hz();
+  Json j;
+  j.begin_object().value("mode", to_string(r.mode));
+  if (has_book(r.mode)) j.value("levels", to_string(r.levels));
+  j.value("file", path).value("input_bytes", r.input_bytes).value("stream_bytes", r.stream_bytes);
+  j.value("start_utc", r.start_utc).value("end_utc", r.end_utc);
+
+  j.begin_object("build").value("commit", kBuildInfo.commit);
+  j.value("clean", kBuildInfo.clean).value("frozen", kBuildInfo.frozen);
+  j.value("compiler", __VERSION__).value("build_type", ITCHBOOK_BUILD_TYPE);
+  j.value("flags", ITCHBOOK_CXX_FLAGS);
+#ifdef ITCHBOOK_DECODE_PACKED
+  j.value("decode", "packed");
+#else
+  j.value("decode", "memcpy");
+#endif
+  j.value("inflate_library", inflate_library()).end_object();
+
+  j.begin_object("timer").value("hz_before", r.hz_before).value("hz_after", r.hz_after);
+  j.value("hz", hz).value("empty_regions", r.empty_regions);
+  j.value("empty_region_p50_cycles", r.empty.percentile(500'000));
+  j.value("empty_region_p99_cycles", r.empty.percentile(990'000));
+  j.value("empty_region_p50_ns", cycles_to_ns(r.empty.percentile(500'000), hz));
+  j.value("empty_region_p99_ns", cycles_to_ns(r.empty.percentile(990'000), hz));
+  j.end_object();
+
+  j.value("cycles", r.cycles).value("ns", cycles_to_ns(r.cycles, hz));
+  if (r.mode != BenchMode::kInflate) {
+    j.value("messages", r.messages);
+    j.value("messages_per_second", per_second(r.messages, r.cycles, hz));
+  }
+  if (has_book(r.mode)) j.value("wall_ns", r.wall_ns);
+  if (r.mode == BenchMode::kDecode) {
+    j.begin_object("messages_by_type");
+    for (std::size_t t = 0; t < kMessageTypes.size(); ++t)
+      j.value(std::string(1, kMessageTypes[t]), r.by_type[t]);
+    j.end_object();
+  }
+  if (r.mode == BenchMode::kLatency) {
+    j.begin_object("latency").begin_object("all");
+    write_times(j, r.latency.back(), hz);
+    j.end_object().begin_object("by_type");
+    for (std::size_t t = 0; t < kMessageTypes.size(); ++t) {
+      if (r.latency[t].count() == 0) continue;
+      j.begin_object(std::string(1, kMessageTypes[t]));
+      write_times(j, r.latency[t], hz);
+      j.end_object();
+    }
+    j.end_object().end_object();
+  }
+  if (has_book(r.mode)) write_digests(j, r.digests);
+
+  j.begin_object("vcpus").begin_array("pinned");
+  for (const std::uint32_t c : r.pinned) j.value("", std::uint64_t{c});
+  j.end_array().value("other_busy_ticks", r.other_busy_ticks);
+  j.value("ticks_per_second", r.ticks_per_second).value("run_ns", r.run_ns).end_object();
+  return j.end_object().str();
+}
+
+}  // namespace itchbook

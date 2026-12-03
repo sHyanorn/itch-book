@@ -41,7 +41,7 @@ Check off each item when it is done. All tests pass at the end of every mileston
 
 ## M4 Development file: performance and freeze
 - [x] Distribution of each update's distance from the best price, in levels
-- [ ] `itchbook bench` with the modes, timer and histogram of PROTOCOL.md section 6
+- [x] `itchbook bench` with the modes, timer and histogram of PROTOCOL.md section 6
 - [ ] `scripts/precheck.sh` and `scripts/precheck.ps1` (PROTOCOL.md section 6.6)
 - [ ] Microbenchmarks of decoding, index and the three level structures
 - [ ] In one slot: the comparisons of D005, D006 and D009; choices written into PROTOCOL.md section 6.8 and DECISIONS.md

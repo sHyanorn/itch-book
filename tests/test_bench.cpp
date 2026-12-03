@@ -1,0 +1,224 @@
+// `itchbook bench` on a synthetic session of about 2.5 MB, so that frames cross block boundaries:
+// each mode reads every message and reports what `itchbook check` reports for it (PROTOCOL.md 6.7).
+#include <gtest/gtest.h>
+
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+
+#include "itchbook/app.hpp"
+#include "itchbook/bench.hpp"
+#include "synth.hpp"
+
+namespace {
+
+using namespace itchbook;
+using namespace itchbook::test;
+
+const HandlerConfig kSmall{1 << 16, 1 << 17, 16 << 20, 256, 'Q', false};
+
+Bytes text(const std::string& s) { return Bytes(s.begin(), s.end()); }
+
+// Adds on three symbols, with deletes, replaces and executions of earlier orders.
+Bytes session() {
+  Stream b;
+  std::uint64_t x = 88172645463325252u;
+  const auto locate = [](std::uint64_t ref) { return static_cast<std::uint16_t>(1 + ref % 3); };
+  for (std::uint64_t i = 1; i <= 40'000; ++i) {
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    const char side = (x >> 20) & 1 ? 'B' : 'S';
+    const auto price = static_cast<std::uint32_t>(side == 'B' ? 990'000 - 100 * (x % 300)
+                                                              : 1'010'000 + 100 * (x % 300));
+    b.add(locate(i), i, side, static_cast<std::uint32_t>(100 + x % 900), price, i);
+    if (i % 4 == 0) b.del(locate(i - 1), i - 1, i);
+    if (i % 4 == 2) b.replace(locate(i - 1), i - 1, 50'000'000 + i, 300, price, i);
+    if (i % 4 == 3) b.executed(locate(i - 2), 50'000'000 + i - 1, 10, i);  // the replaced order
+    if (i % 16 == 5) b.trade(locate(i), i);
+  }
+  return gzip(Stream::session(b, 3).bytes, 2);
+}
+
+class Bench : public ::testing::Test {
+ protected:
+  static void SetUpTestSuite() {
+    file_ = new TempFile(session(), "itchbook-bench");
+    cpuinfo_ = new TempFile(text("processor : 0\nflags : fpu tsc constant_tsc nonstop_tsc\n"));
+    check_ = new CheckResult(run_check(file_->path(), CheckOptions{kSmall, LevelKind::kSorted}));
+  }
+  static void TearDownTestSuite() {
+    delete check_;
+    delete cpuinfo_;
+    delete file_;
+  }
+  static BenchSettings settings() {
+    BenchSettings s;
+    s.calibration_ns = 1'000'000;
+    s.empty_regions = 1000;
+    s.cpuinfo = cpuinfo_->path();
+    return s;
+  }
+  static BenchResult bench(BenchMode mode, LevelKind levels = LevelKind::kSorted) {
+    return run_bench(file_->path(), BenchOptions{mode, levels, kSmall, settings()});
+  }
+
+  static TempFile* file_;
+  static TempFile* cpuinfo_;
+  static CheckResult* check_;
+};
+TempFile* Bench::file_ = nullptr;
+TempFile* Bench::cpuinfo_ = nullptr;
+CheckResult* Bench::check_ = nullptr;
+
+TEST_F(Bench, TheSessionCrossesBlocksAndMeetsTheChecks) {
+  ASSERT_TRUE(check_->completed());
+  EXPECT_EQ(check_->overall(), Status::kMet);
+  EXPECT_GT(check_->stream_bytes, 2u << 20);
+  const auto& a1 = check_->book.a1;
+  for (const auto& kinds : a1) {
+    for (const std::uint64_t n : kinds) EXPECT_EQ(n, 0u);
+  }
+  EXPECT_EQ(check_->book.digests.size(), 6u);
+}
+
+TEST_F(Bench, InflateReadsEveryByte) {
+  const BenchResult r = bench(BenchMode::kInflate);
+  EXPECT_EQ(r.stream_bytes, check_->stream_bytes);
+  EXPECT_EQ(r.input_bytes, check_->input_bytes);
+  EXPECT_GT(r.cycles, 0u);
+  EXPECT_GT(r.hz_before, 0u);
+  EXPECT_GT(r.hz_after, 0u);
+  EXPECT_EQ(r.empty.count(), 1000u);
+}
+
+TEST_F(Bench, DecodeCountsEveryTypeAsCheckDoes) {
+  const BenchResult r = bench(BenchMode::kDecode);
+  EXPECT_EQ(r.messages, check_->completeness.messages);
+  EXPECT_EQ(r.by_type, check_->completeness.by_type);
+  EXPECT_EQ(r.stream_bytes, check_->stream_bytes);
+  EXPECT_GT(r.cycles, 0u);
+}
+
+TEST_F(Bench, TheModesWithABookGiveCheckDigestsOnEveryStructure) {
+  for (const LevelKind levels : {LevelKind::kMap, LevelKind::kSorted, LevelKind::kArray}) {
+    for (const BenchMode mode :
+         {BenchMode::kHandler, BenchMode::kLatency, BenchMode::kHandlerMemory}) {
+      SCOPED_TRACE(std::string(to_string(mode)) + " " + to_string(levels));
+      const BenchResult r = bench(mode, levels);
+      EXPECT_EQ(r.messages, check_->completeness.messages);
+      EXPECT_EQ(r.stream_bytes, check_->stream_bytes);
+      ASSERT_EQ(r.digests.size(), check_->book.digests.size());
+      for (std::size_t i = 0; i < r.digests.size(); ++i) {
+        EXPECT_EQ(r.digests[i].event, check_->book.digests[i].event);
+        EXPECT_EQ(r.digests[i].digest, check_->book.digests[i].digest);
+      }
+      EXPECT_GT(r.cycles, 0u);
+      EXPECT_GE(r.wall_ns, cycles_to_ns(r.cycles, r.hz()) / 2);
+    }
+  }
+}
+
+TEST_F(Bench, LatencyTimesEveryMessageByType) {
+  const BenchResult r = bench(BenchMode::kLatency);
+  ASSERT_EQ(r.latency.size(), kMessageTypes.size() + 1);
+  EXPECT_EQ(r.latency.back().count(), check_->completeness.messages);
+  for (std::size_t t = 0; t < kMessageTypes.size(); ++t) {
+    EXPECT_EQ(r.latency[t].count(), check_->completeness.by_type[t]) << kMessageTypes[t];
+  }
+  const std::string json = bench_report(r, "x.gz");
+  EXPECT_NE(json.find("\"latency\":{\"all\":{\"count\":"), std::string::npos);
+  EXPECT_NE(json.find("\"p99_99_ns\":"), std::string::npos);
+}
+
+TEST_F(Bench, RefusesAMachineWithoutAnInvariantCounter) {
+  TempFile lacking(text("flags : fpu tsc constant_tsc\n"));
+  BenchSettings s = settings();
+  s.cpuinfo = lacking.path();
+  EXPECT_THROW(
+      run_bench(file_->path(), BenchOptions{BenchMode::kDecode, LevelKind::kSorted, kSmall, s}),
+      std::runtime_error);
+}
+
+TEST(BenchArithmetic, RoundsDown) {
+  EXPECT_EQ(cycles_to_ns(2'999, 3'000'000'000), 999u);
+  EXPECT_EQ(cycles_to_ns(3'000, 3'000'000'000), 1'000u);
+  EXPECT_EQ(per_second(10, 3'000'000'001, 3'000'000'000), 9u);
+  EXPECT_EQ(per_second(10, 0, 3'000'000'000), 0u);
+  BenchResult r;
+  r.hz_before = 3'000'000'001;
+  r.hz_after = 3'000'000'002;
+  EXPECT_EQ(r.hz(), 3'000'000'001u);
+}
+
+std::string read(const std::string& path) {
+  std::ifstream f(path);
+  std::stringstream s;
+  s << f.rdbuf();
+  return s.str();
+}
+
+TEST_F(Bench, TheCommandWritesItsReport) {
+  const std::string out = file_->path() + ".json";
+  const AppContext ctx{
+      {"abc123", true, false}, {1, std::nullopt}, out + ".log", kSmall, settings()};
+  ASSERT_EQ(run_app({"bench", file_->path(), "--mode", "handler", "--peak", "40000", "--levels",
+                     "array", "--market", "Q", "--out", out},
+                    ctx),
+            0);
+  const std::string json = read(out);
+  std::filesystem::remove(out);
+  EXPECT_NE(json.find("\"mode\":\"handler\",\"levels\":\"array\""), std::string::npos);
+  EXPECT_NE(json.find("\"messages\":" + std::to_string(check_->completeness.messages) + ","),
+            std::string::npos);
+  EXPECT_NE(json.find("\"digests\":[{\"event\":\"O\""), std::string::npos);
+  EXPECT_FALSE(std::filesystem::exists(out + ".log"));  // not the final file: no run log
+}
+
+TEST_F(Bench, ThePeakSizesThePool) {
+  const std::string out = file_->path() + ".json";
+  const AppContext ctx{
+      {"abc123", true, false}, {1, std::nullopt}, out + ".log", kSmall, settings()};
+  // The session's peak is far above 100 live orders, so a pool sized from 100 runs out.
+  EXPECT_EQ(run_app({"bench", file_->path(), "--mode", "handler", "--peak", "100", "--market", "Q",
+                     "--out", out},
+                    ctx),
+            3);
+  EXPECT_FALSE(std::filesystem::exists(out));
+}
+
+TEST(BenchUsage, RejectsBadArguments) {
+  const AppContext ctx{{"abc123", true, false}, {1, std::nullopt}, "unused", kSmall, {}};
+  const std::string f = "x.gz";
+  EXPECT_EQ(run_app({"bench", f, "--out", "o"}, ctx), 2);                       // no mode
+  EXPECT_EQ(run_app({"bench", f, "--mode", "decode"}, ctx), 2);                 // no --out
+  EXPECT_EQ(run_app({"bench", f, "--mode", "fast", "--out", "o"}, ctx), 2);     // unknown mode
+  EXPECT_EQ(run_app({"bench", f, "--mode", "handler", "--out", "o"}, ctx), 2);  // no --peak
+  EXPECT_EQ(run_app({"bench", f, "--mode", "decode", "--peak", "5", "--out", "o"}, ctx), 2);
+  EXPECT_EQ(run_app({"bench", f, "--mode", "inflate", "--levels", "map", "--out", "o"}, ctx), 2);
+  EXPECT_EQ(run_app({"bench", f, "--mode", "latency", "--peak", "0", "--out", "o"}, ctx), 2);
+  EXPECT_EQ(run_app({"bench", f, "--mode", "latency", "--peak", "1073741825", "--out", "o"}, ctx),
+            2);
+  EXPECT_EQ(run_app({"check", f, "--mode", "decode", "--market", "Q"}, ctx), 2);
+  EXPECT_EQ(run_app({"check", f, "--peak", "5", "--market", "Q"}, ctx), 2);
+  // A mode with a book needs the market; the file name does not give it.
+  EXPECT_EQ(run_app({"bench", f, "--mode", "handler", "--peak", "5", "--out", "o"}, ctx), 2);
+}
+
+TEST_F(Bench, TheGuardRefusesTheFinalFile) {
+  const std::string out = file_->path() + ".json";
+  const FileFingerprint fp{std::filesystem::file_size(file_->path()), std::nullopt};
+  const AppContext untagged{{"abc123", true, false}, fp, out + ".log", kSmall, settings()};
+  EXPECT_EQ(run_app({"bench", file_->path(), "--mode", "decode", "--out", out}, untagged), 3);
+  EXPECT_FALSE(std::filesystem::exists(out));
+  // After the tag, handler-memory still refuses it: it runs on the development file only.
+  const AppContext tagged{{"abc123", true, true}, fp, out + ".log", kSmall, settings()};
+  EXPECT_EQ(run_app({"bench", file_->path(), "--mode", "handler-memory", "--peak", "40000",
+                     "--market", "Q", "--out", out},
+                    tagged),
+            2);
+  EXPECT_FALSE(std::filesystem::exists(out));
+  EXPECT_FALSE(std::filesystem::exists(out + ".log"));
+}
+
+}  // namespace
