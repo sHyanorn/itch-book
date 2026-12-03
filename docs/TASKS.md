@@ -3,12 +3,12 @@
 Check off each item when it is done. All tests pass at the end of every milestone. M0 to M2 use synthetic messages only. A slot is a measurement period on an otherwise idle laptop (PROTOCOL.md section 6).
 
 ## M0 Project setup
-- [ ] CMake project (3.28 or newer): library `itchbook_core`, executable `itchbook`, tests, benchmarks; dependencies by FetchContent pinned by commit (D018)
-- [ ] Build presets `debug-asan`, `portable` and `native` with the flags of PROTOCOL.md section 6.2
-- [ ] `.clang-format` and the `clang-format` 23.1.5 check; `ruff` 0.17.6 for `tools/` (D019)
-- [ ] CI workflow on `ubuntu-24.04`, actions pinned by commit (D019)
-- [ ] Laptop check, written to `bench-results/machine/`: compiler and sanitizer runtimes, `python3 --version`, `lscpu`, `constant_tsc` and `nonstop_tsc`, the clock source, the cost of a counter read and of `clock_gettime(CLOCK_MONOTONIC)`, and whether `perf_event_open` gives any hardware counter (D013)
-- [ ] Allocation-counting test fixture (D012)
+- [x] CMake project (3.28 or newer): library `itchbook_core`, executable `itchbook`, tests, benchmarks; dependencies by FetchContent pinned by commit (D018)
+- [x] Build presets `debug-asan`, `portable` and `native` with the flags of PROTOCOL.md section 6.2
+- [x] `.clang-format` and the `clang-format` 23.1.5 check; `ruff` 0.17.6 for `tools/` (D019)
+- [x] CI workflow on `ubuntu-24.04`, actions pinned by commit (D019)
+- [x] Laptop check, written to `bench-results/machine/`: compiler and sanitizer runtimes, `python3 --version`, `lscpu`, `constant_tsc` and `nonstop_tsc`, the clock source, the cost of a counter read and of `clock_gettime(CLOCK_MONOTONIC)`, and whether `perf_event_open` gives any hardware counter (D013)
+- [x] Allocation-counting test fixture (D012)
 
 ## M1 Framing and decoding
 - [ ] Message type table and golden messages for all 22 types (SPEC.md section 4)
