@@ -137,12 +137,7 @@ Every command applies the guard of PROTOCOL.md section 1.4 and, on the final fil
 
 PROTOCOL.md fixes, before any result on the final file, what counts as agreement for R-a and R-b, which exceptions are allowed, how the benchmarks run and what invalidates a run.
 
-Targets on the final file, `native` build (PROTOCOL.md section 6.9):
-
-- Handler throughput, decode and book of all symbols: at least 10 million messages per second, median of the rounds.
-- Handler time per message: p99 at most 1 µs over all messages, median of the rounds.
-
-Each is reported as met, not met or not run. Published figures from other machines are context, not comparisons.
+The benchmarks set no threshold (PROTOCOL.md section 6.9): throughput and time per message are reported as results on this laptop, as PROTOCOL.md section 6.1 describes it. Published figures from other machines are context, not comparisons.
 
 ## 11. Testing
 

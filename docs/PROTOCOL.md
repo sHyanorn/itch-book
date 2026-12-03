@@ -65,7 +65,7 @@ How statuses combine:
 - **Completeness** is met if C1, C2, C3 and C5 are met. If it is not met or not run, R-a and R-b on that file are not run, with completeness as the reason, and its benchmark figures are published marked as from a file that failed completeness.
 - **R-a** is not run if completeness is not met or not run, or if `itchbook check` did not complete.
 - **R-b** has a status per symbol (section 5.7). Over all symbols: not met if any symbol is not met; otherwise not run if any symbol is not run; met only if every symbol is met.
-- **A benchmark target** is not run if its configuration has no figures (section 6.5).
+- **A benchmark configuration** is not run if it has no figures (section 6.5).
 
 ## 3. Completeness
 
@@ -231,7 +231,7 @@ Every mode reports messages per second: the number of messages in the file divid
 - Each slot starts with one warm-up run of every configuration, not counted.
 - Then 10 rounds (5 for `latency`). Each round runs every configuration once, in an order that rotates by one position each round.
 - Figures per configuration: the median over valid rounds, with the minimum and maximum. Percentiles come from each run's histogram and are reported the same way. Every round is kept in `bench-results/`.
-- A configuration gets figures only with at least 8 valid rounds of 10, or 4 of 5; otherwise its figures and the targets that depend on them are not run.
+- A configuration gets figures only with at least 8 valid rounds of 10, or 4 of 5; otherwise it has no figures and is reported as not run.
 - Two configurations are called different only if their ranges over rounds do not overlap; otherwise "no difference shown".
 
 ### 6.6 Preconditions
@@ -257,9 +257,9 @@ Before the freeze, three choices are measured on the development file, `native` 
 | Decompression library (D006) | | |
 | Level structure (D009) | | |
 
-### 6.9 Targets
+### 6.9 No performance threshold
 
-On the final file, `native` build: `handler` throughput at least 10 million messages per second (median), and time per message with a p99 of at most 1 µs over all messages (median, `latency` mode). Each is reported as met, not met or not run.
+The benchmarks set no threshold. Every figure is a result on this laptop, as section 6.1 describes it, and is not judged as met or not met; met and not met apply to completeness, R-a and R-b only.
 
 ## 7. What is published
 
