@@ -139,7 +139,7 @@ R-a is **met** if A1 has 0 failures and K4 has 0 messages, and not met otherwise
 |---|---|---|
 | Version | commit `2c3ab0305ab51788ce3283d176e13d6b2910e62b` | 0.5.0 from PyPI, installed with hashes |
 | Language, licence | C++11, Apache-2.0 | Python, BSD-3-Clause |
-| Build or install | its Makefile with GCC 13.3.0. If its `-Werror` stops the build, the same flags without `-Werror`, by overriding `CXXFLAGS` on the `make` command line; the command is recorded. Its source is not changed | a virtual environment with `meatpy==0.5.0` and its dependency `pyarrow` |
+| Build or install | its Makefile with GCC 13.3.0, with the Makefile's own `CXXFLAGS` given on the `make` command line plus `-include cstdint`: its `include/utility.hpp` uses `uint64_t` and the other fixed-width integer types without including `<cstdint>`, which GCC 13's standard headers no longer include. If its `-Werror` stops the build, the same flags without `-Werror`. The command is recorded. Its source is not changed | a virtual environment with `meatpy==0.5.0` and its dependency `pyarrow` |
 | Run | `scripts/martinobdl.sh` runs `bin/BookConstructor RAW DIR/ DIR/ 5 SYMBOL` on the copy written by `itchbook inflate`, once per symbol. Its wrapper script is not used (DATA.md) | `tools/meatpy_dump.py`: `ITCH50MessageReader` reads the `.gz`; `ITCH50Writer` keeps the messages of the compared symbols in an intermediate file; one `ITCH50MarketProcessor` per symbol runs over it |
 | Output | a message CSV and a book CSV with one row each per message it accepts, joined row by row | one CSV per symbol |
 
@@ -277,3 +277,4 @@ The benchmarks set no threshold. Every figure is a result on this laptop, as sec
 | Date | Section | Change | Evidence |
 |---|---|---|---|
 | 2026-12-03 | 6.9; SPEC.md section 10 | The first version's two performance thresholds (handler throughput at least 10 million messages per second, median of the rounds; p99 time per message at most 1 µs) are removed; benchmark figures are reported without a threshold | Removed before any benchmark ran and before the development file was downloaded |
+| 2026-12-03 | 5.1 | martinobdl/ITCH is built with `-include cstdint` added to its own flags on the `make` command line | At commit 2c3ab03, `make` with GCC 13.3.0 stops at include/utility.hpp:16 ('uint64_t' does not name a type); with the flag it builds under -Werror with no warning |
