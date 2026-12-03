@@ -1,0 +1,46 @@
+#!/bin/bash
+# The preconditions of a benchmark slot (PROTOCOL.md section 6.6), in WSL: the 1-minute load
+# average below 0.50, compared in hundredths, and the result of scripts/precheck.ps1, written on
+# Windows at most 3 minutes before. Appends the attempt, with WSL's list of processes, to
+# SLOT_DIR/precheck.txt; every attempt of a slot stays there.
+# Usage: scripts/precheck.sh SLOT_DIR WINDOWS_TXT
+# Exit status: 0 every check passes, 1 one fails, 2 usage.
+set -euo pipefail
+[ $# -eq 2 ] || { sed -n '2,7p' "$0" >&2; exit 2; }
+SLOT=$1 WINDOWS=$2
+mkdir -p "$SLOT"
+now=$(date -u +%s)
+
+read -r load _ < /proc/loadavg
+whole=${load%%.*} fraction=${load#*.}
+load_hundredths=$(( 10#$whole * 100 + 10#${fraction:0:2} ))
+load_ok=0; [ "$load_hundredths" -lt 50 ] && load_ok=1
+
+windows_ok=0 windows_note="missing"
+if [ -r "$WINDOWS" ]; then
+  written=$(tr -d '\r' < "$WINDOWS" | sed -n 's/^utc: //p')
+  age=$(( now - $(date -u -d "${written:-@0}" +%s 2>/dev/null || echo 0) ))
+  if [ -z "$written" ]; then
+    windows_note="no utc line"
+  elif [ "$age" -gt 180 ]; then
+    windows_note="written $age s ago, more than 180 s"
+  elif tr -d '\r' < "$WINDOWS" | grep -qx 'result: PASS'; then
+    windows_ok=1 windows_note="PASS, written $age s ago"
+  else
+    windows_note="FAIL, written $age s ago"
+  fi
+fi
+
+result=FAIL; [ $load_ok -eq 1 ] && [ $windows_ok -eq 1 ] && result=PASS
+{
+  echo "# precheck $(date -u -d "@$now" +%FT%TZ)"
+  echo "wsl load average 1 min: $load ($load_hundredths hundredths; pass below 50)"
+  echo "windows: $windows_note"
+  [ -r "$WINDOWS" ] && tr -d '\r' < "$WINDOWS" | sed 's/^/  /'
+  echo "result: $result"
+  echo "## processes"
+  ps -eo pid,ppid,stat,pcpu,etimes,comm
+  echo
+} >> "$SLOT/precheck.txt"
+echo "precheck: $result (load $load, windows $windows_note)"
+[ "$result" = PASS ]

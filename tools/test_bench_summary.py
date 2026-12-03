@@ -262,17 +262,34 @@ class Slot(unittest.TestCase):
                 os.chmod(path, 0o755)
             self.builds.append(os.path.join(self.dir, build))
         os.makedirs(os.path.join(self.dir, "state"))
+        # The load average of a test machine is not the slot's; a stand-in precheck passes or not.
+        self.precheck = os.path.join(self.dir, "precheck.sh")
+        with open(self.precheck, "w") as f:
+            f.write('mkdir -p "$1"; echo "stand-in $PRECHECK_RESULT" >> "$1/precheck.txt"\n[ "$PRECHECK_RESULT" = PASS ]\n')
+
+    def run_slot(self, result="PASS", **env):
+        slot = os.path.join(self.dir, "slot")
+        e = dict(os.environ, BENCH_CPU="0", FAKE_STATE=os.path.join(self.dir, "state"))
+        e.update(PRECHECK=self.precheck, PRECHECK_RESULT=result, **env)
+        windows = os.path.join(self.dir, "windows.txt")
+        script = os.path.join(ROOT, "scripts", "bench_slot.sh")
+        args = ["bash", script, slot, self.input, self.check, *self.builds, windows]
+        return subprocess.run(args, env=e, capture_output=True, text=True, check=False)
+
+    def test_a_failed_precheck_runs_nothing_and_each_attempt_is_kept(self):
+        for _ in range(2):
+            self.assertEqual(self.run_slot("FAIL").returncode, 3)
+        slot = os.path.join(self.dir, "slot")
+        self.assertEqual(os.listdir(slot), ["precheck.txt"])
+        p = self.run_slot()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        with open(os.path.join(slot, "precheck.txt")) as f:
+            self.assertEqual(f.read().split("\n")[:3], ["stand-in FAIL", "stand-in FAIL", "stand-in PASS"])
+        self.assertEqual(self.run_slot().returncode, 2)  # runs exist: a slot does not run twice
 
     def slot(self, **env):
         slot = os.path.join(self.dir, "slot")
-        e = dict(os.environ, BENCH_CPU="0", FAKE_STATE=os.path.join(self.dir, "state"), **env)
-        p = subprocess.run(
-            ["bash", os.path.join(ROOT, "scripts", "bench_slot.sh"), slot, self.input, self.check, *self.builds],
-            env=e,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        p = self.run_slot(**env)
         self.assertEqual(p.returncode, 0, p.stderr)
         with open(os.path.join(slot, "runs.jsonl")) as f:
             runs = [json.loads(line) for line in f]
@@ -311,6 +328,47 @@ class Slot(unittest.TestCase):
         s = summary["configs"]["latency-array"]
         self.assertEqual((s["valid_rounds"], s["figures"]), (0, False))
         self.assertEqual(summary["choices"]["level_structure"]["taking_part"], ["sorted", "map"])
+
+
+class Precheck(unittest.TestCase):
+    """scripts/precheck.sh; the load average is this machine's, so only the Windows half and the
+    record are checked."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.windows = os.path.join(self.dir, "windows.txt")
+
+    def precheck(self, windows_lines):
+        if windows_lines is not None:
+            with open(self.windows, "w", newline="\r\n") as f:  # precheck.ps1 writes CRLF
+                f.write("\n".join(windows_lines) + "\n")
+        script = os.path.join(ROOT, "scripts", "precheck.sh")
+        p = subprocess.run(["bash", script, self.dir, self.windows], capture_output=True, text=True, check=False)
+        with open(os.path.join(self.dir, "precheck.txt")) as f:
+            return p.returncode, f.read().split("# precheck ")[-1]
+
+    def utc(self, seconds_ago):
+        out = subprocess.run(["date", "-u", "-d", f"-{seconds_ago} seconds", "+%FT%TZ"], capture_output=True, text=True, check=True)
+        return out.stdout.strip()
+
+    def test_a_windows_result_must_be_recent_and_pass(self):
+        status, record = self.precheck(None)
+        self.assertEqual(status, 1)
+        self.assertIn("windows: missing\n", record)
+        status, record = self.precheck([f"utc: {self.utc(200)}", "result: PASS"])
+        self.assertEqual(status, 1)
+        self.assertRegex(record, r"windows: written 20\d s ago, more than 180 s\n")
+        status, record = self.precheck([f"utc: {self.utc(10)}", "result: FAIL"])
+        self.assertEqual(status, 1)
+        self.assertIn("windows: FAIL", record)
+        self.assertIn("result: FAIL\n## processes\n", record)
+        status, record = self.precheck([f"utc: {self.utc(10)}", "result: PASS"])
+        self.assertIn("windows: PASS, written 1", record)
+        self.assertRegex(record, r"wsl load average 1 min: \d+\.\d\d \(\d+ hundredths; pass below 50\)")
+        self.assertEqual(status, 0 if "\nresult: PASS\n" in record else 1)
+        with open(os.path.join(self.dir, "precheck.txt")) as f:
+            self.assertEqual(f.read().count("# precheck "), 4)
 
 
 if __name__ == "__main__":
