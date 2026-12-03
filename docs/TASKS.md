@@ -40,7 +40,7 @@ Check off each item when it is done. All tests pass at the end of every mileston
 - [x] Reference outputs, the decompressed copy and MeatPy's intermediate file deleted
 
 ## M4 Development file: performance and freeze
-- [ ] Distribution of each update's distance from the best price, in levels
+- [x] Distribution of each update's distance from the best price, in levels
 - [ ] `itchbook bench` with the modes, timer and histogram of PROTOCOL.md section 6
 - [ ] `scripts/precheck.sh` and `scripts/precheck.ps1` (PROTOCOL.md section 6.6)
 - [ ] Microbenchmarks of decoding, index and the three level structures
