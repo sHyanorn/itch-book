@@ -46,3 +46,14 @@ jobs:
           rc=0
           git grep -nwE 'float|double|_Float[0-9]+[a-z]?' -- '*.cpp' '*.hpp' || rc=$?
           test $rc -eq 1
+
+  fuzz:
+    runs-on: ubuntu-24.04
+    env:
+      CC: clang-18
+      CXX: clang++-18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: cmake --preset fuzz -DITCHBOOK_WERROR=OFF
+      - run: cmake --build --preset fuzz --target fuzz_stream
+      - run: build/fuzz/fuzz_stream -max_total_time=60 -rss_limit_mb=2048

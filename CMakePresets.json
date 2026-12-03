@@ -19,6 +19,19 @@
       }
     },
     {
+      "name": "fuzz",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_C_FLAGS": "-fsanitize=address,undefined,fuzzer-no-link -fno-sanitize-recover=all -fno-omit-frame-pointer",
+        "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined,fuzzer-no-link -fno-sanitize-recover=all -fno-omit-frame-pointer",
+        "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined",
+        "ITCHBOOK_LIBFUZZER": "ON",
+        "ITCHBOOK_BUILD_TESTS": "OFF",
+        "ITCHBOOK_BUILD_BENCHMARKS": "OFF"
+      }
+    },
+    {
       "name": "portable",
       "inherits": "base",
       "cacheVariables": {
@@ -39,6 +52,7 @@
   ],
   "buildPresets": [
     { "name": "debug-asan", "configurePreset": "debug-asan", "jobs": 2 },
+    { "name": "fuzz", "configurePreset": "fuzz", "jobs": 2 },
     { "name": "portable", "configurePreset": "portable", "jobs": 2 },
     { "name": "native", "configurePreset": "native", "jobs": 2 }
   ],
