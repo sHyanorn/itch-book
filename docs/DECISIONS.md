@@ -25,6 +25,7 @@ Format: ID, date, decision, rationale, alternatives. Append new decisions at the
 - Decision: Prices keep the file's form, a 32-bit integer with four implied decimals; shares are 32-bit integers and level totals 64-bit. The C++ code uses no floating point, output included. The one exception in the repository is `tools/compare.py`, which formats this book's prices as martinobdl/ITCH prints its `double` prices, only to compare text with text (PROTOCOL.md section 5.5)
 - Rationale: The specification defines Price (4) fields as fixed-point integers with at most 200,000.0000, which fits in 32 bits. Levels must compare equal exactly, and a total of 32-bit shares can exceed 32 bits. Reproducing a `double` printed to six significant digits needs the same double division, so the exception stays in the comparison script and never reaches the book
 - Alternatives: `double` (inexact sums and comparisons); 64-bit prices (twice the bytes per order and level, for values that fit in 32 bits)
+- Update 2026-12-03: besides that formatting, `tools/compare.py` reads martinobdl/ITCH's printed best bid and best ask as floating-point numbers to tell whether its book is crossed or locked (K3, PROTOCOL.md section 4.3), and `tools/meatpy_dump.py` and `scripts/martinobdl.sh` record wall times in seconds with fractions; no other check depends on floating point, and the benchmark summary and the prechecks compare integers (PROTOCOL.md sections 5.5, 6.5 and 6.6)
 
 ## D005 Fixed-offset decoding with a length table
 - Date: 2026-12-03

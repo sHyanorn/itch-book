@@ -251,6 +251,28 @@ class Compare(unittest.TestCase):
         ra = compare.classify_r_a(check_json(crossed=1), [s])
         self.assertEqual((ra["k3"], ra["k4"], ra["status"]), (0, 1, "not met"))
 
+    def test_k3_confirmed_before_an_alignment_mismatch_is_k4(self):
+        f = Files(self.dir.name)
+        crossed = levels(bid=(1_000_000, 100), ask=(990_000, 100))
+        f.row(("1", "A", "1"), levels(bid=(1_000_000, 100)))
+        f.row(("2", "A", "2"), crossed)
+        f.row(("3", "E", "1"), crossed, flag="1")
+        f.row(("4", "D", "2"), levels(bid=(1_000_000, 100)))
+        f.p[3][2] = "9"
+        s = self.run_symbol(f)
+        self.assertEqual((s["k3"], s["alignment_mismatch"]["row"]), (1, 4))
+        ra = compare.classify_r_a(check_json(crossed=1), [s])
+        self.assertEqual((ra["k3"], ra["k4"]), (0, 1))
+
+    def test_k3_needs_a_reference_row_before_the_message(self):
+        f = Files(self.dir.name)
+        crossed = levels(bid=(1_000_000, 100), ask=(990_000, 100))
+        f.row(("1", "E", "1"), crossed, flag="1")
+        s = self.run_symbol(f)
+        self.assertEqual((s["k3_candidates"], s["k3"]), (1, 0))
+        ra = compare.classify_r_a(check_json(crossed=1), [s])
+        self.assertEqual((ra["k3"], ra["k4"]), (0, 1))
+
     def test_crossed_failures_outside_r_b_are_k4(self):
         ra = compare.classify_r_a(check_json(crossed=2, symbol="OTHER"), [])
         self.assertEqual((ra["k4"], ra["status"]), (2, "not met"))

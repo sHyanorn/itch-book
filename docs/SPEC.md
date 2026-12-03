@@ -92,7 +92,7 @@ Book[locate] bids, asks: price levels                                        D00
 Level        price u32 | total shares u64 | order count u32 | head u32 | tail u32
 ```
 
-- Prices stay in the integer form of the file, four implied decimals, from decoding to output. The C++ code uses no floating point (D004); the one exception in the repository is the text formatting in `tools/compare.py` that reproduces martinobdl/ITCH's output (PROTOCOL.md section 5.5).
+- Prices stay in the integer form of the file, four implied decimals, from decoding to output. The C++ code uses no floating point (D004); in the repository only `tools/compare.py`, which reproduces and reads martinobdl/ITCH's printed prices (PROTOCOL.md section 5.5), and the wall times that the scripts record use it.
 - A level's orders form a queue through `prev` and `next` in the pool, in the order they were added, so the book holds each order's place.
 - The price-level structure behind `bids` and `asks` is chosen from three candidates by measurement on the development file (D009): an ordered map, a sorted array with the best price at the end, and an array indexed by price around a moving base.
 
