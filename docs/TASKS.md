@@ -20,13 +20,13 @@ Check off each item when it is done. All tests pass at the end of every mileston
 - [ ] `scripts/fetch.sh`; fetch the development file and its checksum into `ITCH_DATA`; C1 to C6 and counts on it; fill in DATA.md
 
 ## M2 Book
-- [ ] Order pool and open-addressing index, with their own tests (D007)
-- [ ] Level interface and the three structures: sorted array, `std::map`, price-indexed array (D009)
-- [ ] Book rules of SPEC.md section 7 and `check_invariants()`
-- [ ] Table-driven scenarios for every rule; a property test against a plain model, run on all three structures
-- [ ] Fuzz target extended through the handler
-- [ ] R-a counters (A1 in the order of its kinds, A2 with K1 to K4 by symbol, A3) and state digests at the system events
-- [ ] No allocation after start over a synthetic day
+- [x] Order pool and open-addressing index, with their own tests (D007)
+- [x] Level interface and the three structures: sorted array, `std::map`, price-indexed array (D009)
+- [x] Book rules of SPEC.md section 7 and `check_invariants()`
+- [x] Table-driven scenarios for every rule; a property test against a plain model, run on all three structures
+- [x] Fuzz target extended through the handler
+- [x] R-a counters (A1 in the order of its kinds, A2 with K1 to K4 by symbol, A3) and state digests at the system events
+- [x] No allocation after start over a synthetic day
 
 ## M3 Development file: correctness
 - [ ] `itchbook check` on the development file: R-a counts, peak live orders, symbol ranking
