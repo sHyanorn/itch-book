@@ -1,28 +1,65 @@
 #include "alloc_counter.hpp"
 
 #include <atomic>
+#include <cstdint>
 #include <cstdlib>
 #include <new>
+
+// The test executable is linked with --wrap for the C allocation functions (CMakeLists.txt), so
+// calls to them from this program and its static libraries, zlib among them, arrive here.
+extern "C" {
+void* __real_malloc(std::size_t);
+void* __real_calloc(std::size_t, std::size_t);
+void* __real_realloc(void*, std::size_t);
+void* __real_aligned_alloc(std::size_t, std::size_t);
+int __real_posix_memalign(void**, std::size_t, std::size_t);
+}
 
 namespace {
 
 std::atomic<std::uint64_t> g_allocations{0};
 
+void count() noexcept { g_allocations.fetch_add(1, std::memory_order_relaxed); }
+
 void* counted_alloc(std::size_t size) {
-  g_allocations.fetch_add(1, std::memory_order_relaxed);
-  if (void* p = std::malloc(size == 0 ? 1 : size)) return p;
+  count();
+  if (void* p = __real_malloc(size == 0 ? 1 : size)) return p;
   throw std::bad_alloc{};
 }
 
 void* counted_aligned_alloc(std::size_t size, std::align_val_t align) {
-  g_allocations.fetch_add(1, std::memory_order_relaxed);
+  count();
   const auto a = static_cast<std::size_t>(align);
+  if (size > SIZE_MAX - a) throw std::bad_alloc{};
   const std::size_t rounded = (size + a - 1) / a * a;
-  if (void* p = std::aligned_alloc(a, rounded == 0 ? a : rounded)) return p;
+  if (void* p = __real_aligned_alloc(a, rounded == 0 ? a : rounded)) return p;
   throw std::bad_alloc{};
 }
 
 }  // namespace
+
+extern "C" {
+void* __wrap_malloc(std::size_t size) {
+  count();
+  return __real_malloc(size);
+}
+void* __wrap_calloc(std::size_t n, std::size_t size) {
+  count();
+  return __real_calloc(n, size);
+}
+void* __wrap_realloc(void* p, std::size_t size) {
+  count();
+  return __real_realloc(p, size);
+}
+void* __wrap_aligned_alloc(std::size_t align, std::size_t size) {
+  count();
+  return __real_aligned_alloc(align, size);
+}
+int __wrap_posix_memalign(void** p, std::size_t align, std::size_t size) {
+  count();
+  return __real_posix_memalign(p, align, size);
+}
+}
 
 namespace itchbook::test {
 
@@ -46,6 +83,20 @@ void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
 void* operator new[](std::size_t size, const std::nothrow_t&) noexcept {
   try {
     return counted_alloc(size);
+  } catch (const std::bad_alloc&) {
+    return nullptr;
+  }
+}
+void* operator new(std::size_t size, std::align_val_t a, const std::nothrow_t&) noexcept {
+  try {
+    return counted_aligned_alloc(size, a);
+  } catch (const std::bad_alloc&) {
+    return nullptr;
+  }
+}
+void* operator new[](std::size_t size, std::align_val_t a, const std::nothrow_t&) noexcept {
+  try {
+    return counted_aligned_alloc(size, a);
   } catch (const std::bad_alloc&) {
     return nullptr;
   }

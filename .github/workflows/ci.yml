@@ -16,13 +16,20 @@ jobs:
       matrix:
         compiler: [gcc, clang]
         preset: [debug-asan, portable]
+        packed: ["OFF"]
+        include:
+          # The packed-struct decoding variant of D005.
+          - { compiler: gcc, preset: portable, packed: "ON" }
     env:
       CC: ${{ matrix.compiler == 'gcc' && 'gcc-13' || 'clang-18' }}
       CXX: ${{ matrix.compiler == 'gcc' && 'g++-13' || 'clang++-18' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Warnings fail the build only with GCC, the compiler every commit is checked with locally.
-      - run: cmake --preset ${{ matrix.preset }} -DITCHBOOK_WERROR=${{ matrix.compiler == 'gcc' && 'ON' || 'OFF' }}
+      - run: >-
+          cmake --preset ${{ matrix.preset }}
+          -DITCHBOOK_WERROR=${{ matrix.compiler == 'gcc' && 'ON' || 'OFF' }}
+          -DITCHBOOK_DECODE_PACKED=${{ matrix.packed }}
       - run: cmake --build --preset ${{ matrix.preset }}
       - run: ctest --preset ${{ matrix.preset }}
 
@@ -34,5 +41,8 @@ jobs:
         run: pipx run --spec clang-format==23.1.5 clang-format --dry-run --Werror $(git ls-files '*.cpp' '*.hpp')
       - name: ruff
         run: pipx run --spec ruff==0.17.6 ruff check .
-      - name: no floating point in C++ (D004)
-        run: "! git grep -nwE 'float|double' -- '*.cpp' '*.hpp'"
+      - name: no floating point types in C++ (D004)
+        run: |
+          rc=0
+          git grep -nwE 'float|double|_Float[0-9]+[a-z]?' -- '*.cpp' '*.hpp' || rc=$?
+          test $rc -eq 1

@@ -16,7 +16,7 @@ static_assert(std::endian::native == std::endian::little,
 template <std::unsigned_integral T>
 inline T load_be(const std::uint8_t* p) noexcept {
 #ifdef ITCHBOOK_DECODE_PACKED
-  struct [[gnu::packed]] Packed {
+  struct [[gnu::packed, gnu::may_alias]] Packed {
     T value;
   };
   T v = reinterpret_cast<const Packed*>(p)->value;

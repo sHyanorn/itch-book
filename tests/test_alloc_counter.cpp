@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 
+#include <cstdlib>
 #include <memory>
+#include <new>
 #include <vector>
 
 #include "alloc_counter.hpp"
@@ -12,14 +14,65 @@ using itchbook::test::allocation_count;
 // Escapes a pointer so the compiler cannot elide the allocation that produced it.
 void escape(void* p) { asm volatile("" : : "g"(p) : "memory"); }
 
-TEST(AllocationCounter, CountsEveryAllocation) {
+struct alignas(64) Wide {
+  char bytes[64];
+};
+
+TEST(AllocationCounter, CountsEveryFormOfNew) {
   const auto before = allocation_count();
-  auto a = std::make_unique<int>(1);
-  escape(a.get());
+  auto* a = new int(1);
+  escape(a);
+  auto* b = new int[4];
+  escape(b);
+  auto* c = new Wide;
+  escape(c);
+  auto* d = new Wide[2];
+  escape(d);
+  auto* e = new (std::nothrow) int(2);
+  escape(e);
+  auto* f = new (std::nothrow) int[3];
+  escape(f);
+  auto* g = new (std::nothrow) Wide;
+  escape(g);
+  auto* h = new (std::nothrow) Wide[2];
+  escape(h);
+  EXPECT_EQ(allocation_count() - before, 8u);
+  delete a;
+  delete[] b;
+  delete c;
+  delete[] d;
+  delete e;
+  delete[] f;
+  delete g;
+  delete[] h;
+}
+
+TEST(AllocationCounter, CountsTheCAllocationFunctions) {
+  const auto before = allocation_count();
+  void* m = std::malloc(16);
+  escape(m);
+  void* c = std::calloc(4, 4);
+  escape(c);
+  m = std::realloc(m, 4096);
+  escape(m);
+  void* a = std::aligned_alloc(64, 128);
+  escape(a);
+  void* p = nullptr;
+  ASSERT_EQ(posix_memalign(&p, 64, 128), 0);
+  escape(p);
+  EXPECT_EQ(allocation_count() - before, 5u);
+  std::free(m);
+  std::free(c);
+  std::free(a);
+  std::free(p);
+}
+
+TEST(AllocationCounter, CountsContainerGrowth) {
+  const auto before = allocation_count();
   std::vector<int> v;
   v.reserve(100);
   escape(v.data());
-  EXPECT_EQ(allocation_count() - before, 2u);
+  EXPECT_EQ(allocation_count() - before, 1u);
 }
 
 TEST(AllocationCounter, CountsNothingWithoutAllocation) {

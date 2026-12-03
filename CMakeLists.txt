@@ -37,6 +37,9 @@ if(ITCHBOOK_BUILD_TESTS)
   )
   target_link_libraries(itchbook_tests PRIVATE itchbook_core itchbook_warnings GTest::gtest_main)
   include(GoogleTest)
+  # Count calls to the C allocation functions as well (tests/alloc_counter.cpp).
+  target_link_options(itchbook_tests PRIVATE
+    -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=aligned_alloc,--wrap=posix_memalign)
   gtest_discover_tests(itchbook_tests DISCOVERY_MODE PRE_TEST)
 endif()
 
