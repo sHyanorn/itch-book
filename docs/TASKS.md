@@ -17,7 +17,7 @@ Check off each item when it is done. All tests pass at the end of every mileston
 - [x] `itchbook check`: counts by type and checks C1 to C6; `itchbook inflate`
 - [x] The guard and the run log of PROTOCOL.md sections 1.4 and 1.5, with their tests
 - [x] libFuzzer target over framer and decoder
-- [ ] `scripts/fetch.sh`; fetch the development file and its checksum into `ITCH_DATA`; C1 to C6 and counts on it; fill in DATA.md
+- [x] `scripts/fetch.sh`: the development file fetched whole into `ITCH_DATA`, its size checked, its MD5, SHA-256 and first-MiB SHA-256 recorded (the host answered 404 for its checksum file); C1 to C6 and counts on it; DATA.md filled in
 
 ## M2 Book
 - [x] Order pool and open-addressing index, with their own tests (D007)
