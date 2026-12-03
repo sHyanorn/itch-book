@@ -29,15 +29,15 @@ Check off each item when it is done. All tests pass at the end of every mileston
 - [x] No allocation after start over a synthetic day
 
 ## M3 Development file: correctness
-- [ ] `itchbook check` on the development file: R-a counts, peak live orders, symbol ranking
-- [ ] Every K4 message and every A1 failure looked at; a mechanism found is added to PROTOCOL.md as a dated amendment with its evidence, or the code is fixed
-- [ ] `itchbook dump` for the ranked symbols
-- [ ] martinobdl/ITCH built at its pinned commit, build command recorded; `scripts/martinobdl.sh`; one symbol, then all ranked symbols (DATA.md)
-- [ ] MeatPy 0.5.0 in a virtual environment with hashes; `tools/meatpy_dump.py` with the rules of PROTOCOL.md section 5.2; one symbol, then all ranked symbols
-- [ ] `tools/compare.py`: alignment, classes Agree, R2 and R1, the `%g` formatting (checked against martinobdl/ITCH on a synthetic file of prices up to 200,000.0000), high-priced rows, mechanism rules
-- [ ] R-b on the development file; every disagreement fixed in the code or written as an R2 mechanism in PROTOCOL.md section 5.6
-- [ ] K3 classification from the references' rows; R-a classified after R-b
-- [ ] Reference outputs, the decompressed copy and MeatPy's intermediate file deleted
+- [x] `itchbook check` on the development file: R-a counts, peak live orders, symbol ranking
+- [x] Every K4 message and every A1 failure looked at; a mechanism found is added to PROTOCOL.md as a dated amendment with its evidence, or the code is fixed
+- [x] `itchbook dump` for the ranked symbols
+- [x] martinobdl/ITCH built at its pinned commit, build command recorded; `scripts/martinobdl.sh`; one symbol, then all ranked symbols (DATA.md)
+- [x] MeatPy 0.5.0 in a virtual environment with hashes; `tools/meatpy_dump.py` with the rules of PROTOCOL.md section 5.2; one symbol, then all ranked symbols
+- [x] `tools/compare.py`: alignment, classes Agree, R2 and R1, the `%g` formatting (checked against martinobdl/ITCH on a synthetic file of prices up to 200,000.0000), high-priced rows, mechanism rules
+- [x] R-b on the development file; every disagreement fixed in the code or written as an R2 mechanism in PROTOCOL.md section 5.6
+- [x] K3 classification from the references' rows; R-a classified after R-b
+- [x] Reference outputs, the decompressed copy and MeatPy's intermediate file deleted
 
 ## M4 Development file: performance and freeze
 - [ ] Distribution of each update's distance from the best price, in levels
