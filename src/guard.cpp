@@ -1,0 +1,79 @@
+#include "itchbook/guard.hpp"
+
+#include <cerrno>
+#include <cstdio>
+#include <cstring>
+#include <ctime>
+#include <filesystem>
+
+#include "itchbook/json.hpp"
+
+namespace itchbook {
+
+bool matches_fingerprint(const std::string& path, const FileFingerprint& fp) {
+  if (std::filesystem::file_size(path) != fp.size) return false;
+  return !fp.first_mib_sha256 || sha256_file(path, std::uint64_t{1} << 20) == *fp.first_mib_sha256;
+}
+
+bool enforce_guard(const std::string& path, const FileFingerprint& final_file,
+                   const BuildInfo& build) {
+  if (!matches_fingerprint(path, final_file)) return false;
+  if (!build.frozen || !build.clean) {
+    throw GuardRefusal(path + " is the final file; this build (commit " + build.commit + ", " +
+                       (build.clean ? "clean" : "dirty") + " tree, " +
+                       (build.frozen ? "contains" : "lacks") +
+                       " the tag protocol-freeze) may not read it (PROTOCOL.md 1.4)");
+  }
+  return true;
+}
+
+std::string utc_now() {
+  const std::time_t t = std::time(nullptr);
+  std::tm tm{};
+  gmtime_r(&t, &tm);
+  char buf[32];
+  std::strftime(buf, sizeof buf, "%Y-%m-%dT%H:%M:%SZ", &tm);
+  return buf;
+}
+
+RunLog::RunLog(std::string log_path, const BuildInfo& build, std::vector<std::string> command)
+    : path_(std::move(log_path)), commit_(build.commit), start_(utc_now()) {
+  Json j;
+  j.begin_object().value("event", "start").value("commit", commit_).value("start_utc", start_);
+  j.begin_array("command");
+  for (const auto& a : command) j.value("", a);
+  j.end_array().end_object();
+  append(j.str());
+}
+
+void RunLog::finish(int exit_status, const std::vector<std::string>& outputs) {
+  Json j;
+  j.begin_object().value("event", "end").value("commit", commit_).value("start_utc", start_);
+  j.value("end_utc", utc_now()).value("exit_status", static_cast<std::uint64_t>(exit_status));
+  j.begin_array("outputs");
+  for (const auto& o : outputs) {
+    j.begin_object().value("path", o);
+    if (std::filesystem::exists(o)) {
+      j.value("sha256", to_hex(sha256_file(o)));
+    } else {
+      j.null("sha256");
+    }
+    j.end_object();
+  }
+  j.end_array().end_object();
+  append(j.str());
+}
+
+void RunLog::append(const std::string& line) {
+  const auto dir = std::filesystem::path(path_).parent_path();
+  if (!dir.empty()) std::filesystem::create_directories(dir);
+  std::FILE* f = std::fopen(path_.c_str(), "ab");
+  if (f == nullptr) {
+    throw std::runtime_error("cannot open run log " + path_ + ": " + std::strerror(errno));
+  }
+  const std::string s = line + "\n";
+  const bool ok = std::fwrite(s.data(), 1, s.size(), f) == s.size();
+  if (std::fclose(f) != 0 || !ok) throw std::runtime_error("cannot write run log " + path_);
+}
+
+}  // namespace itchbook

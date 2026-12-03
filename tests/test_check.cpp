@@ -1,0 +1,178 @@
+#include <gtest/gtest.h>
+
+#include "itchbook/check.hpp"
+#include "synth.hpp"
+
+namespace {
+
+using namespace itchbook;
+using namespace itchbook::test;
+
+CheckResult check_bytes(const Bytes& plain, std::size_t members = 1) {
+  TempFile f(gzip(plain, members));
+  return run_check(f.path());
+}
+
+Stream body() {
+  Stream b;
+  b.add(1, 1, 'B', 100, 1'000'000, 10).executed(1, 1, 40, 11).trade(1, 12).del(1, 1, 13);
+  return b;
+}
+
+TEST(Check, AWholeSessionMeetsEveryCheck) {
+  const CheckResult r = check_bytes(Stream::session(body()).bytes, 3);
+  EXPECT_TRUE(r.completed());
+  EXPECT_EQ(r.c1, Status::kMet);
+  EXPECT_EQ(r.c2, Status::kMet);
+  EXPECT_EQ(r.c3, Status::kMet);
+  EXPECT_EQ(r.c5, Status::kMet);
+  EXPECT_EQ(r.overall(), Status::kMet);
+  EXPECT_TRUE(r.completeness.c4_end_frame());
+  EXPECT_EQ(r.completeness.c6_decreases, 1u);  // M after the body: session events carry 0
+  EXPECT_EQ(r.completeness.messages, 11u);
+  EXPECT_EQ(r.gzip_members, 3u);
+  EXPECT_EQ(r.completeness.book_messages[1], 3u);
+  const std::string json = check_report(r, "x.gz");
+  EXPECT_NE(json.find("\"completeness\":\"met\""), std::string::npos);
+  EXPECT_NE(json.find("\"symbol\":\"S1\""), std::string::npos);
+}
+
+TEST(Check, ReportsAMissingEndFrameWithoutFailing) {
+  Bytes plain = Stream::session(body()).bytes;
+  plain.resize(plain.size() - 2);  // drop the end frame
+  const CheckResult r = check_bytes(plain);
+  EXPECT_EQ(r.overall(), Status::kMet);
+  EXPECT_FALSE(r.completeness.c4_end_frame());
+  EXPECT_EQ(r.completeness.end_frames, 0u);
+}
+
+TEST(Check, CountsFramesAfterTheEndFrame) {
+  Stream s = Stream::session(body());
+  s.end_frame();
+  const CheckResult r = check_bytes(s.bytes);
+  EXPECT_EQ(r.completeness.end_frames, 2u);
+  EXPECT_EQ(r.completeness.frames_after_end, 1u);
+  EXPECT_TRUE(r.completeness.c4_end_frame());
+}
+
+TEST(Check, C3NeedsEachDailyEventOnceInOrder) {
+  const auto with_events = [](const std::string& events) {
+    Stream s;
+    for (const char e : events) {
+      s.system_event(e);
+      if (e == 'O') s.directory(1, "S1");
+    }
+    return s.end_frame().bytes;
+  };
+  EXPECT_EQ(check_bytes(with_events("OSQMEC")).c3, Status::kMet);
+  EXPECT_EQ(check_bytes(with_events("OSAQMBEC")).c3, Status::kMet);  // other codes are counted
+  EXPECT_EQ(check_bytes(with_events("OSMQEC")).c3, Status::kNotMet);
+  EXPECT_EQ(check_bytes(with_events("OSQQMEC")).c3, Status::kNotMet);
+  EXPECT_EQ(check_bytes(with_events("OSMEC")).c3, Status::kNotMet);
+  EXPECT_EQ(check_bytes(with_events("SOQMEC")).c3, Status::kNotMet);
+  EXPECT_EQ(check_bytes(with_events("OSQMECA")).c3, Status::kNotMet);  // C is not the last message
+  const CheckResult r = check_bytes(with_events("OSAQMBEC"));
+  EXPECT_EQ(r.completeness.events, "OSAQMBEC");
+}
+
+TEST(Check, C5NeedsADirectoryMessageBeforeALocate) {
+  Stream late;
+  late.add(2, 1, 'B', 1, 1).directory(2, "LATE");
+  const CheckResult r = check_bytes(Stream::session(late).bytes);
+  EXPECT_EQ(r.c5, Status::kNotMet);
+  EXPECT_EQ(r.completeness.c5_violations, 1u);
+  EXPECT_EQ(r.overall(), Status::kNotMet);
+}
+
+TEST(Check, C6CountsDecreasingTimestamps) {
+  Stream b;
+  b.add(1, 1, 'B', 1, 1, 100)
+      .add(1, 2, 'B', 1, 1, 50)
+      .add(1, 3, 'B', 1, 1, 50)
+      .add(1, 4, 'B', 1, 1, 10);
+  Stream s;
+  s.system_event('O', 0).directory(1, "S1", 0).system_event('S', 1).system_event('Q', 2);
+  s.bytes.insert(s.bytes.end(), b.bytes.begin(), b.bytes.end());
+  s.system_event('M', 200).system_event('E', 300).system_event('C', 400).end_frame();
+  EXPECT_EQ(check_bytes(s.bytes).completeness.c6_decreases, 2u);
+}
+
+TEST(Check, C1StopsTheRunAtTheFirstBadFrame) {
+  Stream s;
+  s.system_event('O').directory(1, "S1");
+  const std::uint64_t bad_offset = s.bytes.size();
+  s.frame(Bytes(48, 'O'));  // type 'O' (Direct Listing with Capital Raise) is not in SPEC
+  s.system_event('C').end_frame();
+  const CheckResult r = check_bytes(s.bytes);
+  EXPECT_FALSE(r.completed());
+  EXPECT_EQ(r.c1, Status::kNotMet);
+  EXPECT_EQ(r.c2, Status::kNotRun);
+  EXPECT_EQ(r.c3, Status::kNotRun);
+  EXPECT_EQ(r.c5, Status::kNotRun);
+  EXPECT_NE(r.stop_reason.find("offset " + std::to_string(bad_offset)), std::string::npos)
+      << r.stop_reason;
+  EXPECT_EQ(r.completeness.messages, 2u);
+}
+
+TEST(Check, C1RejectsAWrongLength) {
+  Stream s;
+  s.system_event('O');
+  Bytes short_add = message('A', 35, 1, 0);
+  s.frame(short_add);
+  const CheckResult r = check_bytes(s.bytes);
+  EXPECT_EQ(r.c1, Status::kNotMet);
+  EXPECT_NE(r.stop_reason.find("length 35, expected 36"), std::string::npos) << r.stop_reason;
+}
+
+TEST(Check, C2FailsOnAStreamEndingInsideAFrame) {
+  Bytes plain = Stream::session(body()).bytes;
+  plain.resize(plain.size() - 5);
+  const CheckResult r = check_bytes(plain);
+  EXPECT_EQ(r.c2, Status::kNotMet);
+  EXPECT_EQ(r.c1, Status::kNotRun);
+  EXPECT_EQ(r.overall(), Status::kNotMet);
+}
+
+TEST(Check, C2FailsOnADamagedMember) {
+  Bytes gz = gzip(Stream::session(body()).bytes, 2);
+  gz[gz.size() - 6] ^= 0xFF;  // the last member's CRC-32
+  TempFile f(gz);
+  const CheckResult r = run_check(f.path());
+  EXPECT_EQ(r.c2, Status::kNotMet);
+  EXPECT_FALSE(r.completed());
+}
+
+TEST(Ranking, FollowsProtocolSection53) {
+  const auto ranks = [](std::size_t n) {
+    std::vector<std::uint64_t> book(kLocates);
+    for (std::size_t l = 1; l <= n; ++l) book[l] = 10'000 - l;  // locate l has rank l
+    std::vector<std::uint64_t> out;
+    for (const auto& x : rank_symbols(book).compared) {
+      EXPECT_EQ(x.locate, x.rank);
+      out.push_back(x.rank);
+    }
+    return out;
+  };
+  using V = std::vector<std::uint64_t>;
+  EXPECT_EQ(ranks(2500), (V{1, 2, 3, 5, 10, 30, 100, 300, 1000, 2500}));
+  EXPECT_EQ(ranks(500), (V{1, 2, 3, 5, 10, 30, 100, 300, 500}));
+  EXPECT_EQ(ranks(1000), (V{1, 2, 3, 5, 10, 30, 100, 300, 1000}));
+  EXPECT_EQ(ranks(4000), (V{1, 2, 3, 5, 10, 30, 100, 300, 1000, 3000}));
+  EXPECT_EQ(ranks(4), (V{1, 2, 3, 4}));
+  EXPECT_EQ(ranks(0), V{});
+}
+
+TEST(Ranking, BreaksTiesByTheLowerLocate) {
+  std::vector<std::uint64_t> book(kLocates);
+  book[9] = 5;
+  book[4] = 5;
+  book[7] = 6;
+  const Ranking r = rank_symbols(book);
+  ASSERT_EQ(r.n, 3u);
+  ASSERT_EQ(r.compared.size(), 3u);
+  EXPECT_EQ(r.compared[0].locate, 7);
+  EXPECT_EQ(r.compared[1].locate, 4);
+  EXPECT_EQ(r.compared[2].locate, 9);
+}
+
+}  // namespace

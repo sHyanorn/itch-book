@@ -1,0 +1,61 @@
+#include "itchbook/completeness.hpp"
+
+namespace itchbook {
+
+Completeness::Completeness()
+    : by_locate(kLocates), book_messages(kLocates), symbols(kLocates), announced(kLocates) {}
+
+void Completeness::on_frame(std::uint64_t offset, const std::uint8_t* payload, std::size_t len) {
+  if (end_frames > 0) ++frames_after_end;
+  if (len == 0) {
+    ++end_frames;
+    last_frame_was_end_ = true;
+    return;
+  }
+  last_frame_was_end_ = false;
+  const std::size_t expected = kMessageLength[payload[0]];
+  if (expected != len) throw FrameError(offset, payload[0], expected, len);
+  offset_ = offset;
+  on_message(decode_header(payload), payload);
+}
+
+void Completeness::on_message(const Header& h, const std::uint8_t* payload) {
+  const auto type = static_cast<unsigned char>(h.type);
+  const std::size_t t = kTypeIndex[type];
+  ++messages;
+  ++by_type[t];
+  ++by_locate[h.locate][t];
+  if (is_book_message(h.type)) ++book_messages[h.locate];
+
+  if (h.type == StockDirectory::kType) {
+    announced[h.locate] = 1;
+    symbols[h.locate] = load_symbol(payload + 11);
+  }
+  if (h.locate != 0 && announced[h.locate] == 0) {
+    if (c5_violations == 0) c5_first_offset = offset_;
+    ++c5_violations;
+  }
+  if (messages > 1 && h.timestamp < last_timestamp_) ++c6_decreases;
+  last_timestamp_ = h.timestamp;
+
+  const char event = h.type == SystemEvent::kType ? static_cast<char>(payload[11]) : char{0};
+  if (event != 0) events += event;
+  if (messages == 1) {
+    first_type = h.type;
+    first_event = event;
+  }
+  last_type = h.type;
+  last_event = event;
+}
+
+bool Completeness::c3_met() const {
+  if (first_type != 'S' || first_event != 'O' || last_type != 'S' || last_event != 'C')
+    return false;
+  std::string daily;
+  for (const char c : events) {
+    if (c == 'O' || c == 'S' || c == 'Q' || c == 'M' || c == 'E' || c == 'C') daily += c;
+  }
+  return daily == "OSQMEC";
+}
+
+}  // namespace itchbook

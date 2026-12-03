@@ -18,16 +18,32 @@ add_library(itchbook_warnings INTERFACE)
 target_compile_options(itchbook_warnings INTERFACE -Wall -Wextra -Wpedantic -Wshadow -Wconversion
                                                    $<$<BOOL:${ITCHBOOK_WERROR}>:-Werror>)
 
+# The commit, a clean tree and the tag protocol-freeze, recorded at every build for the guard.
+set(ITCHBOOK_BUILD_INFO ${CMAKE_BINARY_DIR}/generated/build_info.cpp)
+add_custom_target(itchbook_build_info
+  COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=${CMAKE_SOURCE_DIR} -DOUTPUT=${ITCHBOOK_BUILD_INFO}
+          -P ${CMAKE_SOURCE_DIR}/cmake/BuildInfo.cmake
+  BYPRODUCTS ${ITCHBOOK_BUILD_INFO}
+  VERBATIM)
+
 add_library(itchbook_core
+  src/app.cpp
+  src/check.cpp
+  src/completeness.cpp
+  src/guard.cpp
   src/gzip_reader.cpp
+  src/json.cpp
   src/messages.cpp
   src/sha256.cpp
   src/timer.cpp
+  ${ITCHBOOK_BUILD_INFO}
 )
+add_dependencies(itchbook_core itchbook_build_info)
 target_include_directories(itchbook_core PUBLIC include)
 target_link_libraries(itchbook_core PUBLIC ${ITCHBOOK_ZLIB_TARGET} PRIVATE itchbook_warnings)
 target_compile_definitions(itchbook_core
-  PUBLIC $<$<BOOL:${ITCHBOOK_DECODE_PACKED}>:ITCHBOOK_DECODE_PACKED>)
+  PUBLIC $<$<BOOL:${ITCHBOOK_DECODE_PACKED}>:ITCHBOOK_DECODE_PACKED>
+  PRIVATE ITCHBOOK_RUN_LOG="${CMAKE_SOURCE_DIR}/bench-results/final/runs.jsonl")
 
 add_executable(itchbook src/main.cpp)
 target_link_libraries(itchbook PRIVATE itchbook_core itchbook_warnings)
@@ -38,7 +54,9 @@ if(ITCHBOOK_BUILD_TESTS)
     tests/alloc_counter.cpp
     tests/test_alloc_counter.cpp
     tests/test_endian.cpp
+    tests/test_check.cpp
     tests/test_framing.cpp
+    tests/test_guard.cpp
     tests/test_messages.cpp
     tests/test_sha256.cpp
   )

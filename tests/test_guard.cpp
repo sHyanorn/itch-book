@@ -1,0 +1,140 @@
+// The guard and the run log (PROTOCOL.md 1.4, 1.5), with the final file's fingerprint replaced by
+// that of a synthetic file (SPEC.md section 11).
+#include <gtest/gtest.h>
+
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+
+#include "itchbook/app.hpp"
+#include "itchbook/guard.hpp"
+#include "synth.hpp"
+
+namespace {
+
+using namespace itchbook;
+using namespace itchbook::test;
+
+constexpr BuildInfo kTagged{"abc123", true, true};
+constexpr BuildInfo kUntagged{"abc123", true, false};
+constexpr BuildInfo kDirty{"abc123", false, true};
+
+// A gzip file larger than 1 MiB, so the first-MiB hash covers part of it.
+Bytes big_session() {
+  Stream b;
+  std::uint64_t x = 88172645463325252u;  // xorshift, so that the file does not compress away
+  for (std::uint32_t i = 1; i <= 120'000; ++i) {
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    b.add(1, x, 'B', static_cast<std::uint32_t>(x >> 40),
+          static_cast<std::uint32_t>(x % 2'000'000'000));
+  }
+  Bytes gz = gzip(Stream::session(b).bytes, 1);
+  EXPECT_GT(gz.size(), std::size_t{1} << 20);
+  return gz;
+}
+
+FileFingerprint fingerprint_of(const std::string& path) {
+  return {std::filesystem::file_size(path), sha256_file(path, std::uint64_t{1} << 20)};
+}
+
+std::vector<std::string> lines(const std::string& path) {
+  std::ifstream f(path);
+  std::vector<std::string> out;
+  for (std::string l; std::getline(f, l);) out.push_back(l);
+  return out;
+}
+
+TEST(Guard, RecognisesTheFileBySizeAndFirstMib) {
+  const Bytes gz = big_session();
+  TempFile f(gz);
+  const FileFingerprint fp = fingerprint_of(f.path());
+  EXPECT_TRUE(matches_fingerprint(f.path(), fp));
+  EXPECT_TRUE(matches_fingerprint(f.path(), {fp.size, std::nullopt}));  // size alone
+  EXPECT_FALSE(matches_fingerprint(f.path(), {fp.size + 1, fp.first_mib_sha256}));
+  Bytes other = gz;
+  other[100] ^= 1;  // same size, different first MiB
+  TempFile g(other);
+  EXPECT_FALSE(matches_fingerprint(g.path(), fp));
+  Bytes tail_changed = gz;
+  tail_changed.back() ^= 1;  // differs only after the first MiB: still the same fingerprint
+  TempFile h(tail_changed);
+  EXPECT_TRUE(matches_fingerprint(h.path(), fp));
+}
+
+TEST(Guard, RefusesTheFinalFileWithoutTheTagOrFromADirtyTree) {
+  TempFile f(big_session());
+  const FileFingerprint fp = fingerprint_of(f.path());
+  EXPECT_THROW(enforce_guard(f.path(), fp, kUntagged), GuardRefusal);
+  EXPECT_THROW(enforce_guard(f.path(), fp, kDirty), GuardRefusal);
+  EXPECT_TRUE(enforce_guard(f.path(), fp, kTagged));
+  TempFile other(gzip(Stream::session(Stream{}).bytes));
+  EXPECT_FALSE(enforce_guard(other.path(), fp, kUntagged));
+}
+
+TEST(Guard, CommandsRefuseBeforeWritingAnything) {
+  TempFile f(big_session());
+  const std::string dir = f.path() + ".d";
+  std::filesystem::create_directories(dir);
+  const AppContext ctx{kUntagged, fingerprint_of(f.path()), dir + "/runs.jsonl"};
+  EXPECT_EQ(run_app({"inflate", f.path(), "--out", dir + "/raw"}, ctx), 3);
+  EXPECT_EQ(run_app({"check", f.path(), "--out", dir + "/check.json"}, ctx), 3);
+  EXPECT_FALSE(std::filesystem::exists(dir + "/raw"));
+  EXPECT_FALSE(std::filesystem::exists(dir + "/check.json"));
+  EXPECT_FALSE(std::filesystem::exists(dir + "/runs.jsonl"));
+  std::filesystem::remove_all(dir);
+}
+
+TEST(RunLog, ARunOnTheFinalFileWritesStartAndEndLines) {
+  TempFile f(big_session());
+  const std::string dir = f.path() + ".d";
+  const AppContext ctx{kTagged, fingerprint_of(f.path()), dir + "/final/runs.jsonl"};
+  ASSERT_EQ(run_app({"check", f.path(), "--out", dir + "/check.json"}, ctx), 0);
+  ASSERT_EQ(run_app({"inflate", f.path(), "--out", dir + "/raw"}, ctx), 0);
+  const auto log = lines(ctx.run_log);
+  ASSERT_EQ(log.size(), 4u);
+  EXPECT_NE(log[0].find("\"event\":\"start\""), std::string::npos);
+  EXPECT_NE(log[0].find("\"commit\":\"abc123\""), std::string::npos);
+  EXPECT_NE(log[0].find("\"command\":[\"itchbook\",\"check\""), std::string::npos);
+  EXPECT_NE(log[1].find("\"event\":\"end\""), std::string::npos);
+  EXPECT_NE(log[1].find("\"exit_status\":0"), std::string::npos);
+  EXPECT_NE(log[1].find("\"sha256\":\"" + to_hex(sha256_file(dir + "/check.json")) + "\""),
+            std::string::npos);
+  EXPECT_NE(log[3].find("\"sha256\":\"" + to_hex(sha256_file(dir + "/raw")) + "\""),
+            std::string::npos);
+  std::filesystem::remove_all(dir);
+}
+
+TEST(RunLog, OtherFilesAreNotLogged) {
+  TempFile final_file(big_session());
+  TempFile other(gzip(Stream::session(Stream{}).bytes));
+  const std::string dir = other.path() + ".d";
+  const AppContext ctx{kUntagged, fingerprint_of(final_file.path()), dir + "/runs.jsonl"};
+  ASSERT_EQ(run_app({"check", other.path(), "--out", dir + ".json"}, ctx), 0);
+  EXPECT_FALSE(std::filesystem::exists(ctx.run_log));
+  std::filesystem::remove(dir + ".json");
+}
+
+TEST(Inflate, WritesTheDecompressedStream) {
+  const Bytes plain = Stream::session(Stream{}).bytes;
+  TempFile f(gzip(plain, 2));
+  const std::string out = f.path() + ".raw";
+  const AppContext ctx{kUntagged, {1, std::nullopt}, out + ".log"};
+  ASSERT_EQ(run_app({"inflate", f.path(), "--out", out}, ctx), 0);
+  std::ifstream in(out, std::ios::binary);
+  const Bytes got((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  EXPECT_EQ(got, plain);
+  std::filesystem::remove(out);
+}
+
+TEST(App, RejectsBadUsage) {
+  const AppContext ctx{kUntagged, {1, std::nullopt}, "unused"};
+  EXPECT_EQ(run_app({}, ctx), 2);
+  EXPECT_EQ(run_app({"check"}, ctx), 2);
+  EXPECT_EQ(run_app({"inflate", "x.gz"}, ctx), 2);
+  EXPECT_EQ(run_app({"frobnicate", "x.gz"}, ctx), 2);
+  EXPECT_EQ(run_app({"check", "x.gz", "--bogus"}, ctx), 2);
+}
+
+}  // namespace

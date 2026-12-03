@@ -1,6 +1,9 @@
-#include <cstdio>
+#include <string>
+#include <vector>
 
-int main(int /*argc*/, char** /*argv*/) {
-  std::fputs("usage: itchbook <command> FILE\n", stderr);
-  return 2;
+#include "itchbook/app.hpp"
+
+int main(int argc, char** argv) {
+  const std::vector<std::string> args(argv + 1, argv + argc);
+  return itchbook::run_app(args, itchbook::default_context());
 }
