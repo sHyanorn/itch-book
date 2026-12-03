@@ -1,7 +1,9 @@
 #include <gtest/gtest.h>
 
+#include <array>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 
 #include "itchbook/dump.hpp"
 #include "synth.hpp"
@@ -53,14 +55,14 @@ TEST(Dump, WritesOneRowAfterEachBookMessageOfTheSymbol) {
   EXPECT_EQ(d.result.symbols[0].locate, 1u);
   EXPECT_EQ(d.result.symbols[0].rows, 6u);
   const std::vector<std::string> want = {
-      "timestamp,type,ref,a2_crossed,1_bid_price,1_bid_shares,1_ask_price,1_ask_shares,"
+      "timestamp,type,ref,a2_crossed,a1,1_bid_price,1_bid_shares,1_ask_price,1_ask_shares,"
       "2_bid_price,2_bid_shares,2_ask_price,2_ask_shares",
-      "10,A,1,0,1000000,100,,,,,,",
-      "12,F,3,0,1000000,100,1010000,30,,,,",
-      "13,E,1,0,1000000,60,1010000,30,,,,",
-      "14,U,4,0,1000000,60,1020000,20,,,,",
-      "15,A,5,0,1000000,60,1020000,20,990000,7,,",
-      "16,D,9,0,1000000,60,1020000,20,990000,7,,",
+      "10,A,1,0,0,1000000,100,,,,,,",
+      "12,F,3,0,0,1000000,100,1010000,30,,,,",
+      "13,E,1,0,0,1000000,60,1010000,30,,,,",
+      "14,U,4,0,0,1000000,60,1020000,20,,,,",
+      "15,A,5,0,0,1000000,60,1020000,20,990000,7,,",
+      "16,D,9,0,1,1000000,60,1020000,20,990000,7,,",
   };
   EXPECT_EQ(d.rows, want);
 }
@@ -77,8 +79,32 @@ TEST(Dump, FlagsAnExecutionThatFailedA2OnACrossedBook) {
   ASSERT_TRUE(d.result.completed());
   EXPECT_EQ(d.result.check.book.ra[1].crossed, 1u);
   ASSERT_EQ(d.rows.size(), 6u);
-  EXPECT_EQ(d.rows[4], "13,E,2,1,1000000,100,980000,100,990000,90,,");
-  EXPECT_EQ(d.rows[5], "14,E,1,0,1000000,90,980000,100,990000,90,,");
+  EXPECT_EQ(d.rows[4], "13,E,2,1,0,1000000,100,980000,100,990000,90,,");
+  EXPECT_EQ(d.rows[5], "14,E,1,0,0,1000000,90,980000,100,990000,90,,");
+}
+
+TEST(Dump, MarksTheA1KindOfEachRow) {
+  Stream b;
+  b.add(1, 1, 'B', 100, 1'000'000, 10)
+      .add(2, 2, 'S', 50, 2'000'000, 11)   // S2's order: no row
+      .executed(1, 9, 10, 12)              // kind 1: unknown reference
+      .executed(1, 2, 10, 13)              // kind 2: S2's order under S1's locate
+      .cancel(1, 1, 101, 14)               // kind 3: too many shares
+      .replace(1, 1, 2, 5, 1'000'000, 15)  // kind 4: the new reference is live (S2's order)
+      .del(2, 9, 16)                       // S2's failure: no row, and S1's next D is not marked
+      .add(1, 3, 'B', 5, 990'000, 17)
+      .del(1, 3, 18);
+  const Dumped d = dump_s1(b);
+  ASSERT_TRUE(d.result.completed());
+  std::vector<std::string> kinds;  // timestamp:a1 of each row
+  for (std::size_t i = 1; i < d.rows.size(); ++i) {
+    std::istringstream row(d.rows[i]);
+    std::array<std::string, 5> f;
+    for (std::string& field : f) std::getline(row, field, ',');
+    kinds.push_back(f[0] + ":" + f[4]);
+  }
+  const std::vector<std::string> want = {"10:0", "12:1", "13:2", "14:3", "15:4", "17:0", "18:0"};
+  EXPECT_EQ(kinds, want);
 }
 
 TEST(Dump, StopsWritingALocateAnnouncedAgainForAnotherSymbol) {

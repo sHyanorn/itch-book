@@ -168,10 +168,10 @@ def compare_symbol(symbol, args, martinobdl_run, meatpy_run, details, run_reason
                             "martinobdl": None if m is sentinel else list(m[0]) + m[1],
                             "meatpy": None if p is sentinel else p})
             break
-        if len(o) != 4 + LEVEL_FIELDS or len(m[1]) != LEVEL_FIELDS or len(p) != 3 + LEVEL_FIELDS:
+        if len(o) != 5 + LEVEL_FIELDS or len(m[1]) != LEVEL_FIELDS or len(p) != 3 + LEVEL_FIELDS:
             raise ValueError(f"{symbol}: rows must hold {DEPTH} levels per side")
         s["rows"] += 1
-        levels = o[4:]
+        levels = o[5:]
         m_levels = m[1]
         p_levels = p[3:]
         if o[3] == "1":  # an E that failed A2 on this book's crossed or locked book

@@ -76,6 +76,14 @@ class RowWriter {
       return;
     }
     if (!is_book_message(type)) return;
+    // The A1 counters are counted over all symbols, so the last ones are kept before the symbol
+    // is known; the counter that moved gives the kind, 1 to 4 in A1Kind's order.
+    const std::size_t t = kTypeIndex[static_cast<std::uint8_t>(type)];
+    char a1 = '0';
+    for (std::size_t k = 0; k < last_a1_[t].size(); ++k) {
+      if (h.a1[t][k] != last_a1_[t][k]) a1 = static_cast<char>('1' + k);
+    }
+    last_a1_[t] = h.a1[t];
     const Header head = decode_header(p);
     const std::int32_t s = slot_[head.locate];
     if (s < 0) return;
@@ -111,6 +119,8 @@ class RowWriter {
     num(ref);
     put(',');
     put(a2_crossed ? '1' : '0');
+    put(',');
+    put(a1);
     for (std::size_t k = 0; k < depth_; ++k) {
       for (const Level* l : {k < nb ? bids[k] : nullptr, k < na ? asks[k] : nullptr}) {
         put(',');
@@ -134,7 +144,7 @@ class RowWriter {
 
  private:
   static constexpr std::size_t kBuffer = std::size_t{1} << 20;
-  // Timestamp, type, reference, flag, and per level two prices and two share counts of at most
+  // Timestamp, type, reference, two flags, and per level two prices and two share counts of at most
   // 20 digits each, with their commas.
   static constexpr std::size_t kRow = 64 + kMaxDepth * 4 * 21 + 2;
 
@@ -153,7 +163,7 @@ class RowWriter {
   }
 
   void write_header(std::size_t i) {
-    std::string h = "timestamp,type,ref,a2_crossed";
+    std::string h = "timestamp,type,ref,a2_crossed,a1";
     for (std::size_t k = 1; k <= depth_; ++k) {
       const std::string n = std::to_string(k);
       h += "," + n + "_bid_price," + n + "_bid_shares," + n + "_ask_price," + n + "_ask_shares";
@@ -174,6 +184,7 @@ class RowWriter {
   std::vector<std::unique_ptr<std::FILE, FileCloser>> files_;
   std::vector<std::unique_ptr<char[]>> buffers_;
   std::vector<std::uint64_t> last_crossed_;
+  std::array<std::array<std::uint64_t, 4>, kMessageTypes.size()> last_a1_{};  // a1 at the last row
   std::vector<std::int32_t> slot_;  // by locate: index into out_, -1 if not dumped
   std::string row_;
 };

@@ -40,9 +40,9 @@ class Files:
         self.tmp, self.symbol = tmp, symbol
         self.ours, self.m, self.p = [], [], []
 
-    def row(self, key, ours, m=None, p=None, flag="0"):
+    def row(self, key, ours, m=None, p=None, flag="0", a1="0"):
         ts, mtype, ref = key
-        self.ours.append([ts, mtype, ref, flag] + ours)
+        self.ours.append([ts, mtype, ref, flag, a1] + ours)
         self.m.append(([ts, compare.MARTINOBDL_TYPE[mtype], ref], m_levels(ours if m is None else m)))
         self.p.append([ts, mtype, ref] + (ours if p is None else p))
         return self

@@ -36,7 +36,9 @@ struct DumpResult {
 // E, C, X, D, U) that carries the symbol's stock locate code, in file order, also when the message
 // failed A1 and left the book unchanged. Columns: timestamp in nanoseconds; type; order reference
 // (for U the new one); a2_crossed, 1 for an E that failed A2 on a crossed or locked book (the
-// candidates for K3, PROTOCOL.md 4.3) and 0 otherwise; then for levels 1 to depth the bid price,
+// candidates for K3, PROTOCOL.md 4.3) and 0 otherwise; a1, the kind of the message's A1 failure
+// in the order of PROTOCOL.md 4.2 (1 unknown reference, 2 other locate, 3 too many shares,
+// 4 reference already live) and 0 if it passed; then for levels 1 to depth the bid price,
 // bid shares, ask price and ask shares. Prices are integers with four implied decimals. A missing
 // level is two empty fields.
 DumpResult run_dump(const std::string& path, const DumpOptions& options);

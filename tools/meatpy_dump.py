@@ -6,7 +6,7 @@ Usage: meatpy_dump.py FILE.gz --symbols S1,S2 --out DIR
 Pass 1: MeatPy's ITCH50MessageReader reads the .gz and ITCH50Writer keeps the messages of the
 symbols in DIR/intermediate.itch. Pass 2: one ITCH50MarketProcessor per symbol runs over that
 file. Per symbol it writes DIR/SYMBOL.csv in the row format of `itchbook dump` without the
-a2_crossed column, DIR/SYMBOL.exceptions.jsonl, and a line of DIR/meatpy-runs.jsonl with the row
+a2_crossed and a1 columns, DIR/SYMBOL.exceptions.jsonl, and a line of DIR/meatpy-runs.jsonl with the row
 count, the exceptions by class and the wall time. The intermediate file, the rows and the
 exceptions are row-level data and are deleted after the comparison (DATA.md).
 
