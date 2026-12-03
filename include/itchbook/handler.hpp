@@ -100,6 +100,8 @@ class Handler {
 
   const Book& book(std::uint16_t locate) const noexcept { return books_[locate]; }
   const OrderPool& pool() const noexcept { return pool_; }
+  // The pool slot of the live order with this reference, or kNil.
+  std::uint32_t slot_of(std::uint64_t ref) const noexcept { return index_.find(ref); }
 
   // Results (PROTOCOL.md 4.5).
   std::array<std::array<std::uint64_t, 4>, 22> a1{};       // by message type and A1Kind

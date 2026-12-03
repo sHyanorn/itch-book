@@ -68,6 +68,7 @@ if(ITCHBOOK_BUILD_TESTS)
     tests/test_alloc_counter.cpp
     tests/test_book.cpp
     tests/test_check.cpp
+    tests/test_distance.cpp
     tests/test_dump.cpp
     tests/test_endian.cpp
     tests/test_framing.cpp
@@ -94,4 +95,6 @@ if(ITCHBOOK_BUILD_BENCHMARKS)
   target_link_libraries(itchbook_micro PRIVATE itchbook_core itchbook_warnings benchmark::benchmark)
   add_executable(machine_check bench/machine_check.cpp)
   target_link_libraries(machine_check PRIVATE itchbook_core itchbook_warnings)
+  add_executable(itchbook_distance bench/distance.cpp)
+  target_link_libraries(itchbook_distance PRIVATE itchbook_core itchbook_warnings)
 endif()
