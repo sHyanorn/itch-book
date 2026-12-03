@@ -28,15 +28,16 @@ CHECK = {
     "messages_by_type": BY_TYPE,
     "r_a": {"peak_live_orders": 300, "digests": DIGESTS},
 }
+COMMIT = "a" * 40
 LATENCY = {"count": 1000, "p50_ns": 30, "p90_ns": 40, "p99_ns": 900, "p99_9_ns": 2000, "p99_99_ns": 9000, "max_ns": 20000}
 
 
-def run_json(mode, levels=None, build="native", cycles=3_000_000):
+def run_json(mode, levels=None, build="native", cycles=3_000_000, commit=COMMIT):
     decode, library = bs.BUILDS[build]
     r = {
         "mode": mode,
         "stream_bytes": CHECK["stream_bytes"],
-        "build": {"decode": decode, "inflate_library": library + "1.0"},
+        "build": {"decode": decode, "inflate_library": library + "1.0", **bs.slot_build(commit)},
         "timer": {"hz_before": HZ, "hz_after": HZ, "empty_region_p50_ns": 13, "empty_region_p99_ns": 15},
         "cycles": cycles,
         "vcpus": {"pinned": [2], "other_busy_ticks": 0, "ticks_per_second": 100, "run_ns": 5_000_000_000},
@@ -92,7 +93,7 @@ class Schedule(unittest.TestCase):
 
 class Validity(unittest.TestCase):
     def reason(self, config, run, status=0):
-        return bs.invalid_reason(config, run, status, CHECK)
+        return bs.invalid_reason(config, run, status, CHECK, bs.slot_build(COMMIT))
 
     def test_valid_runs(self):
         self.assertIsNone(self.reason("decode-packed", run_json("decode", build="packed")))
@@ -108,15 +109,25 @@ class Validity(unittest.TestCase):
         self.assertIn("build has", self.reason("inflate-zlib", run_json("inflate")))
         self.assertIn("ran mode", self.reason("handler-map", run_json("handler", "array")))
 
+    def test_a_build_other_than_the_slots(self):
+        self.assertEqual(bs.slot_build(COMMIT)["flags"], "-O3 -march=native -DNDEBUG")
+        for change in ({"commit": "b" * 40}, {"clean": False}, {"flags": "-O2 -DNDEBUG"}):
+            r = run_json("handler", "map")
+            r["build"].update(change)
+            self.assertIn("not the slot's", self.reason("handler-map", r), change)
+
+    def test_a_run_not_pinned_to_vcpu_2_alone(self):
+        r = run_json("handler", "map")
+        for pinned in ([0], [3], [2, 3], []):
+            r["vcpus"]["pinned"] = pinned
+            self.assertIn("not pinned to vCPU 2 alone", self.reason("handler-map", r), pinned)
+
     def test_other_vcpus_busy_for_more_than_5_percent(self):
         r = run_json("handler", "map")
         r["vcpus"]["other_busy_ticks"] = 25  # 250 ms of a 5 s run: exactly 5%
         self.assertIsNone(self.reason("handler-map", r))
         r["vcpus"]["other_busy_ticks"] = 26
         self.assertIn("busy", self.reason("handler-map", r))
-        r["vcpus"]["other_busy_ticks"] = 0
-        r["vcpus"]["pinned"] = [0, 1]
-        self.assertIn("pinned", self.reason("handler-map", r))
 
     def test_calibrations_that_differ_by_more_than_a_thousandth(self):
         r = run_json("handler", "map")
@@ -239,10 +250,24 @@ for a in "$@"; do case $a in --benchmark_out=*) echo '{}' > "${a#--benchmark_out
 '''
 
 
+def git(*args):
+    who = ["-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"]
+    return subprocess.run(["git", *who, *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
+@unittest.skipUnless(2 in getattr(os, "sched_getaffinity", lambda _: set())(0), "runs are pinned to vCPU 2")
 class Slot(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.dir)
+        # The builds are clones of one commit whose build/ is ignored, as the slot's are.
+        src = os.path.join(self.dir, "src")
+        git("init", "-q", src)
+        with open(os.path.join(src, ".gitignore"), "w") as f:
+            f.write("build/\n")
+        git("-C", src, "add", ".gitignore")
+        git("-C", src, "commit", "-q", "-m", "build/ ignored")
+        commit = git("-C", src, "rev-parse", "HEAD")
         self.check = os.path.join(self.dir, "check.json")
         with open(self.check, "w") as f:
             json.dump(CHECK, f)
@@ -251,9 +276,10 @@ class Slot(unittest.TestCase):
             f.write(b"x")
         self.builds = []
         for build in ("native", "packed", "zlib"):
+            git("clone", "-q", src, os.path.join(self.dir, build))
             d = os.path.join(self.dir, build, "build", "native")
             os.makedirs(d)
-            run = run_json("latency", build=build)
+            run = run_json("latency", build=build, commit=commit)
             run["messages_by_type"] = dict(BY_TYPE)
             for name, text in (("itchbook", FAKE % {"run": repr(run)}), ("itchbook_micro", MICRO)):
                 path = os.path.join(d, name)
@@ -269,7 +295,7 @@ class Slot(unittest.TestCase):
 
     def run_slot(self, result="PASS", **env):
         slot = os.path.join(self.dir, "slot")
-        e = dict(os.environ, BENCH_CPU="0", FAKE_STATE=os.path.join(self.dir, "state"))
+        e = dict(os.environ, FAKE_STATE=os.path.join(self.dir, "state"))
         e.update(PRECHECK=self.precheck, PRECHECK_RESULT=result, **env)
         windows = os.path.join(self.dir, "windows.txt")
         script = os.path.join(ROOT, "scripts", "bench_slot.sh")
@@ -286,6 +312,13 @@ class Slot(unittest.TestCase):
         with open(os.path.join(slot, "precheck.txt")) as f:
             self.assertEqual(f.read().split("\n")[:3], ["stand-in FAIL", "stand-in FAIL", "stand-in PASS"])
         self.assertEqual(self.run_slot().returncode, 2)  # runs exist: a slot does not run twice
+
+    def test_builds_at_different_commits_are_refused(self):
+        git("-C", self.builds[2], "commit", "-q", "--allow-empty", "-m", "another commit")
+        p = self.run_slot()
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("zlib is at", p.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "slot")))
 
     def slot(self, **env):
         slot = os.path.join(self.dir, "slot")

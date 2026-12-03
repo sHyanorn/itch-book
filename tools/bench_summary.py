@@ -3,6 +3,7 @@
 
 Usage:
   bench_summary.py schedule CHECK_JSON
+  bench_summary.py build SLOT_DIR COMMIT
   bench_summary.py record SLOT_DIR CHECK_JSON ROUND CONFIG ATTEMPT RUN_JSON EXIT_STATUS
   bench_summary.py summary SLOT_DIR CHECK_JSON
 
@@ -10,6 +11,9 @@ Usage:
 round 0 is the warm-up; rounds 1 to 5 run every configuration, rounds 6 to 10 every one but
 those of `latency` mode, each in the slot's list rotated by one position per round. BUILD is
 native, packed or zlib. CHECK_JSON is `itchbook check`'s report on the same file.
+
+`build` writes SLOT_DIR/build.json, what every run's build must report: COMMIT, a clean tree and
+the flags of the native preset in CMakePresets.json.
 
 `record` checks one run of `itchbook bench` against section 6.7, appends it to
 SLOT_DIR/runs.jsonl and exits 0 if it is valid, 1 if not.
@@ -26,6 +30,7 @@ import sys
 ROUNDS = 10
 LATENCY_ROUNDS = 5
 MIN_VALID = {ROUNDS: 8, LATENCY_ROUNDS: 4}
+PINNED_VCPU = 2  # taskset -c 2 (6.5)
 BUSY_PERCENT = 5  # other vCPUs busy for more than this share of the run's wall time (6.7)
 PERCENTILES = ["p50_ns", "p90_ns", "p99_ns", "p99_9_ns", "p99_99_ns", "max_ns"]
 STRUCTURES = ["sorted", "array", "map"]  # the order of the last tie-break of section 6.8
@@ -49,11 +54,22 @@ CONFIGS = [
 BY_NAME = {c[0]: c for c in CONFIGS}
 # What each build must report: the decoding variant and the decompression library.
 BUILDS = {"native": ("memcpy", "zlib-ng "), "packed": ("packed", "zlib-ng "), "zlib": ("memcpy", "zlib ")}
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def load(path):
     with open(path) as f:
         return json.load(f)
+
+
+def slot_build(commit):
+    """The slot's builds (sections 6.1 and 6.2): one commit, a clean tree and the native preset's
+    flags, joined as CMakeLists.txt joins them into ITCHBOOK_CXX_FLAGS."""
+    presets = load(os.path.join(REPO, "CMakePresets.json"))["configurePresets"]
+    v = next(p for p in presets if p["name"] == "native")["cacheVariables"]
+    build_type = v["CMAKE_BUILD_TYPE"]
+    flags = f"{v.get('CMAKE_CXX_FLAGS', '')} {v.get('CMAKE_CXX_FLAGS_' + build_type.upper(), '')}".strip()
+    return {"commit": commit, "clean": True, "flags": flags}
 
 
 def rounds_of(mode):
@@ -85,8 +101,8 @@ def throughput(run, check):
     return messages * hz(run) // run["cycles"]
 
 
-def invalid_reason(config, run, exit_status, check):
-    """Why a run is invalid under section 6.7, or None if it is valid."""
+def invalid_reason(config, run, exit_status, check, expected):
+    """Why a run is invalid under section 6.7, or None if it is valid. expected is slot_build()'s."""
     if exit_status != 0 or run is None:
         return f"crashed or stopped: exit status {exit_status}"
     _, build, mode, levels = BY_NAME[config]
@@ -95,9 +111,12 @@ def invalid_reason(config, run, exit_status, check):
         return f"ran mode {run['mode']}, levels {run.get('levels')}"
     if run["build"]["decode"] != decode or not run["build"]["inflate_library"].startswith(library):
         return f"build has {run['build']['decode']} decoding and {run['build']['inflate_library']}"
+    got = {k: run["build"].get(k) for k in expected}
+    if got != expected:
+        return f"build {got} is not the slot's {expected}"
     vcpus = run["vcpus"]
-    if len(vcpus["pinned"]) != 1:
-        return f"not pinned to one vCPU: {vcpus['pinned']}"
+    if vcpus["pinned"] != [PINNED_VCPU]:
+        return f"not pinned to vCPU {PINNED_VCPU} alone: {vcpus['pinned']}"
     busy_ns = vcpus["other_busy_ticks"] * 1_000_000_000 // vcpus["ticks_per_second"]
     if busy_ns * 100 > BUSY_PERCENT * vcpus["run_ns"]:
         return f"other vCPUs busy for {busy_ns} ns of {vcpus['run_ns']} ns"
@@ -126,7 +145,7 @@ def record(slot, check, rnd, config, attempt, run_path, exit_status):
         run = load(run_path)
     except (OSError, ValueError):
         run = None
-    reason = invalid_reason(config, run, exit_status, check)
+    reason = invalid_reason(config, run, exit_status, check, load(os.path.join(slot, "build.json")))
     line = {
         "round": rnd,
         "config": config,
@@ -161,6 +180,7 @@ def overlap(a, b):
 def summarise_config(name, entries, slot, check):
     """entries: the runs.jsonl lines of this configuration in rounds 1 and later."""
     mode = BY_NAME[name][2]
+    build = load(os.path.join(slot, "build.json"))
     valid = {}
     invalid = []
     for e in entries:
@@ -169,7 +189,7 @@ def summarise_config(name, entries, slot, check):
             run = load(path)
         except (OSError, ValueError):
             run = None
-        reason = invalid_reason(name, run, e["exit"], check)
+        reason = invalid_reason(name, run, e["exit"], check, build)
         if reason is None and e["round"] not in valid:
             valid[e["round"]] = run
         elif reason is not None:
@@ -262,6 +282,11 @@ def summary(slot, check):
 def main(argv):
     if len(argv) == 3 and argv[1] == "schedule":
         print("\n".join(schedule(load(argv[2]))))
+        return 0
+    if len(argv) == 4 and argv[1] == "build":
+        with open(os.path.join(argv[2], "build.json"), "w") as f:
+            json.dump(slot_build(argv[3]), f, indent=1, sort_keys=True)
+            f.write("\n")
         return 0
     if len(argv) == 9 and argv[1] == "record":
         _, _, slot, check, rnd, config, attempt, run_path, status = argv
