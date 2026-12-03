@@ -47,21 +47,37 @@ std::vector<std::string> lines(const std::string& path) {
   return out;
 }
 
-TEST(Guard, RecognisesTheFileBySizeAndFirstMib) {
+TEST(Guard, RecognisesTheFileBySizeOrFirstMib) {
   const Bytes gz = big_session();
   TempFile f(gz);
   const FileFingerprint fp = fingerprint_of(f.path());
   EXPECT_TRUE(matches_fingerprint(f.path(), fp));
-  EXPECT_TRUE(matches_fingerprint(f.path(), {fp.size, std::nullopt}));  // size alone
-  EXPECT_FALSE(matches_fingerprint(f.path(), {fp.size + 1, fp.first_mib_sha256}));
+  EXPECT_TRUE(matches_fingerprint(f.path(), {fp.size, std::nullopt}));  // size, no hash set
+  EXPECT_TRUE(matches_fingerprint(f.path(), {fp.size + 1, fp.first_mib_sha256}));  // hash only
+  EXPECT_FALSE(matches_fingerprint(f.path(), {fp.size + 1, std::nullopt}));
   Bytes other = gz;
   other[100] ^= 1;  // same size, different first MiB
   TempFile g(other);
-  EXPECT_FALSE(matches_fingerprint(g.path(), fp));
-  Bytes tail_changed = gz;
-  tail_changed.back() ^= 1;  // differs only after the first MiB: still the same fingerprint
-  TempFile h(tail_changed);
-  EXPECT_TRUE(matches_fingerprint(h.path(), fp));
+  EXPECT_TRUE(matches_fingerprint(g.path(), fp));
+  other.push_back(0);  // neither matches
+  TempFile h(other);
+  EXPECT_FALSE(matches_fingerprint(h.path(), fp));
+}
+
+// With the first-MiB hash set, a truncated or extended copy of the final file is still refused.
+TEST(Guard, RefusesACopyOfAnotherSizeWithTheSameFirstMib) {
+  const Bytes gz = big_session();
+  TempFile f(gz);
+  const FileFingerprint fp = fingerprint_of(f.path());
+  Bytes truncated(gz.begin(), gz.end() - 1);
+  Bytes extended = gz;
+  extended.push_back(0);
+  TempFile t(truncated), e(extended);
+  EXPECT_THROW(enforce_guard(t.path(), fp, kUntagged), GuardRefusal);
+  EXPECT_THROW(enforce_guard(e.path(), fp, kUntagged), GuardRefusal);
+  EXPECT_THROW(enforce_guard(f.path(), fp, kUntagged), GuardRefusal);  // the final size
+  TempFile bx(gzip(Stream::session(Stream{}).bytes));                  // another file, as BX is
+  EXPECT_FALSE(enforce_guard(bx.path(), fp, kUntagged));
 }
 
 TEST(Guard, RefusesTheFinalFileWithoutTheTagOrFromADirtyTree) {

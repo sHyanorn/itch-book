@@ -32,11 +32,11 @@ The frozen set is:
 
 ### 1.4 The guard
 
-`itchbook` refuses to decompress or decode the final file unless the build it runs from contains the tag. At configuration, CMake records whether `git merge-base --is-ancestor protocol-freeze HEAD` succeeds and whether the working tree is clean, and builds the answer into the binary with the commit hash. At run time `itchbook` recognises the final file by its size, 3,524,013,057 bytes, and the SHA-256 of its first MiB, which are committed before the freeze; if both match and the build lacks the tag or came from a dirty tree, it stops before reading further. `tools/meatpy_dump.py` makes the same check with `git` at run time. The decompressed copy that martinobdl/ITCH reads is written only by `itchbook inflate`, so it passes the same guard.
+`itchbook` refuses to decompress or decode the final file unless the build it runs from contains the tag. At every build, a CMake script records whether `git merge-base --is-ancestor protocol-freeze HEAD` succeeds and whether the working tree is clean, and builds the answer into the binary with the commit hash; a tree without git metadata is recorded as lacking the tag. At run time `itchbook` recognises the final file by its size, 3,524,013,057 bytes, or by the SHA-256 of its first MiB, which is committed before the freeze; if either matches and the build lacks the tag or came from a dirty tree, it stops before decompressing or decoding the file. `tools/meatpy_dump.py` makes the same check with `git` at run time. The decompressed copy that martinobdl/ITCH reads is written only by `itchbook inflate`, so it passes the same guard.
 
 ### 1.5 The run log
 
-Every run of `itchbook`, `tools/meatpy_dump.py` or martinobdl/ITCH on the final file, or on its decompressed copy, after the freeze appends to `bench-results/final/runs.jsonl`: the commit, the UTC start time, the command line, and at the end the UTC end time, the SHA-256 of every output file and the exit status. `itchbook` and `tools/meatpy_dump.py` write the start line before they read the input, so a run that never ends leaves a start line without an end. A script wraps each martinobdl/ITCH run the same way. The log is committed after each run, and every run in it is published (section 7).
+Every run of `itchbook`, `tools/meatpy_dump.py` or martinobdl/ITCH on the final file, or on its decompressed copy, after the freeze appends to `bench-results/final/runs.jsonl`: the commit, the UTC start time, the command line, and at the end the UTC end time, the SHA-256 of every output file and the exit status. `itchbook` and `tools/meatpy_dump.py` write the start line before they decompress or decode the input, so a run that never ends leaves a start line without an end. A script wraps each martinobdl/ITCH run the same way. The log is committed after each run, and every run in it is published (section 7).
 
 ### 1.6 Which run counts
 
@@ -276,4 +276,4 @@ The benchmarks set no threshold. Every figure is a result on this laptop, as sec
 
 | Date | Section | Change | Evidence |
 |---|---|---|---|
-| | | | |
+| 2026-12-03 | 6.9; SPEC.md section 10 | The first version's two performance thresholds (handler throughput at least 10 million messages per second, median of the rounds; p99 time per message at most 1 µs) are removed; benchmark figures are reported without a threshold | Removed before any benchmark ran and before the development file was downloaded |

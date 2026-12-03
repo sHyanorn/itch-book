@@ -15,15 +15,15 @@ namespace itchbook {
 
 struct FileFingerprint {
   std::uint64_t size;
-  std::optional<std::string> first_mib_sha256;  // hex; unset: the size alone identifies the file
+  std::optional<std::string> first_mib_sha256;  // hex; unset: only the size identifies the file
 };
 
 // The final file, 12302019.NASDAQ_ITCH50.gz. The SHA-256 of its first MiB is committed once the
-// file is downloaded, before the freeze (PROTOCOL.md 1.3); until then every file of its size is
-// treated as the final file.
+// file is downloaded, before the freeze (PROTOCOL.md 1.3); until then only its size identifies it.
 inline const FileFingerprint kFinalFile{3'524'013'057, std::nullopt};
 
-// Whether the file at path has the fingerprint. Reads at most its first MiB.
+// Whether the file at path is the fingerprinted file: its size matches, or the first-MiB hash is
+// set and matches (PROTOCOL.md 1.4). Reads at most its first MiB.
 bool matches_fingerprint(const std::string& path, const FileFingerprint& fp);
 
 class GuardRefusal : public std::runtime_error {

@@ -19,11 +19,11 @@ The BX file is the development file: code, checks, exception classes and R2 mech
 
 ## Getting the files
 
-`scripts/fetch.sh` (written in M1) fetches one file at a time, each as a whole file over HTTPS, with no range requests and no retries in a loop: the checksum file first, then its data file. It compares the data file's size with the table above and its MD5 with the checksum file, and records its SHA-256 and the SHA-256 of its first MiB. If the MD5 differs, the data file is deleted and fetched once more; if it differs again, the script stops and the mismatch is reported. The BX file is fetched and checked before the Nasdaq file is requested. The host's rate limits are not published, so nothing else is requested from it.
+`scripts/fetch.sh` fetches one file at a time, each as a whole file over a single HTTPS request, with no range requests and no retries; any status other than 200 stops it. The host answered 404 for the BX file's `.md5sum` on 2026-12-03, so checksum files are not requested. The script requires the size in the table above and records the MD5, the SHA-256 and the SHA-256 of the first MiB that it computes; `itchbook check` then verifies the CRC-32 and length of every gzip member (C2). The BX file is fetched and checked before the Nasdaq file is requested. The host's rate limits are not published, so nothing else is requested from it.
 
-| File | MD5 (from its checksum file) | SHA-256 | SHA-256 of the first MiB | Messages | Uncompressed bytes |
+| File | MD5 (computed here) | SHA-256 | SHA-256 of the first MiB | Messages | Uncompressed bytes |
 |---|---|---|---|---|---|
-| `20191230.BX_ITCH_50.gz` | filled in after download | filled in after download | filled in after download | filled in by `itchbook check` | filled in by `itchbook check` |
+| `20191230.BX_ITCH_50.gz` | 343ce64e5c0eb20c270ed65ad91bdbe5 | b7a56dafeaa8300308e24828b21f5595909b0fff3b5182b5c2f160917f76302f | 431a46810bd6b773468c57333ad1d3bd7a6c0484502e77e737ff69be32d36dd0 | 29,156,757 | 862,946,629 |
 | `12302019.NASDAQ_ITCH50.gz` | filled in after download | filled in after download | filled in after download, before the freeze | filled in by `itchbook check` after the freeze | filled in by `itchbook check` after the freeze |
 
 The files are kept outside the repository: the development file in the directory named by `ITCH_DATA`, the final file in its own directory named by `ITCH_FINAL`. `.gitignore` excludes `*.gz`, `*.csv` and `data/`.

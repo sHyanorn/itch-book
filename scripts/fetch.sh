@@ -3,10 +3,10 @@
 # Usage: scripts/fetch.sh development   (into $ITCH_DATA)
 #        scripts/fetch.sh final         (into $ITCH_FINAL; only after the development file passed)
 # One whole-file HTTPS GET: no range request, no retry; any HTTP status other than 200 stops the
-# script. The host answers 404 for the .md5sum files its directory lists, so they are not
-# requested: the size must equal the directory listing's, `itchbook check` verifies every gzip
-# member's CRC-32 and length (C2), and the MD5, SHA-256 and first-MiB SHA-256 computed here are
-# recorded beside the file. The final file is requested only once the development file's
+# script. The host answered 404 for the BX file's .md5sum on 2026-12-03, so checksum files are not
+# requested: the size must equal the one in docs/DATA.md and the directory listing's, the MD5,
+# SHA-256 and first-MiB SHA-256 computed here are recorded beside the file, and `itchbook check`
+# verifies every gzip member's CRC-32 and length (C2). The final file is requested only once the development file's
 # `itchbook check --out $ITCH_DATA/20191230.BX_ITCH_50.check.json` reported completeness met.
 set -euo pipefail
 

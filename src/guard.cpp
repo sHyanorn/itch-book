@@ -11,8 +11,9 @@
 namespace itchbook {
 
 bool matches_fingerprint(const std::string& path, const FileFingerprint& fp) {
-  if (std::filesystem::file_size(path) != fp.size) return false;
-  return !fp.first_mib_sha256 || sha256_file(path, std::uint64_t{1} << 20) == *fp.first_mib_sha256;
+  // Either one is enough: a truncated or extended copy keeps the first MiB but not the size.
+  if (std::filesystem::file_size(path) == fp.size) return true;
+  return fp.first_mib_sha256 && sha256_file(path, std::uint64_t{1} << 20) == *fp.first_mib_sha256;
 }
 
 bool enforce_guard(const std::string& path, const FileFingerprint& final_file,
