@@ -1,0 +1,317 @@
+"""Tests of tools/bench_summary.py and scripts/bench_slot.sh, the latter with stand-in builds whose
+`itchbook` writes a fixed report, so nothing is timed.
+
+Run: python3 -m unittest discover -s tools
+"""
+
+import copy
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import bench_summary as bs
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+HZ = 3_000_000_000
+DIGESTS = [{"event": e, "digest": f"{i:016x}"} for i, e in enumerate("OSQMEC")]
+BY_TYPE = {t: 0 for t in "SRHYLVWKJhAFECXDUPQBIN"}
+BY_TYPE.update({"S": 6, "A": 600, "D": 394})
+CHECK = {
+    "messages": 1000,
+    "stream_bytes": 40_000,
+    "messages_by_type": BY_TYPE,
+    "r_a": {"peak_live_orders": 300, "digests": DIGESTS},
+}
+LATENCY = {"count": 1000, "p50_ns": 30, "p90_ns": 40, "p99_ns": 900, "p99_9_ns": 2000, "p99_99_ns": 9000, "max_ns": 20000}
+
+
+def run_json(mode, levels=None, build="native", cycles=3_000_000):
+    decode, library = bs.BUILDS[build]
+    r = {
+        "mode": mode,
+        "stream_bytes": CHECK["stream_bytes"],
+        "build": {"decode": decode, "inflate_library": library + "1.0"},
+        "timer": {"hz_before": HZ, "hz_after": HZ, "empty_region_p50_ns": 13, "empty_region_p99_ns": 15},
+        "cycles": cycles,
+        "vcpus": {"pinned": [2], "other_busy_ticks": 0, "ticks_per_second": 100, "run_ns": 5_000_000_000},
+    }
+    if levels:
+        r["levels"] = levels
+    if mode != "inflate":
+        r["messages"] = CHECK["messages"]
+    if mode == "decode":
+        r["messages_by_type"] = dict(BY_TYPE)
+    if mode not in ("inflate", "decode"):
+        r["digests"] = copy.deepcopy(DIGESTS)
+    if mode == "latency":
+        r["latency"] = {"all": dict(LATENCY), "by_type": {"A": dict(LATENCY)}}
+    return r
+
+
+class Arithmetic(unittest.TestCase):
+    def test_median_of_an_even_count_is_the_mean_of_the_middle_two_rounded_down(self):
+        self.assertEqual(bs.median([4, 1, 3, 2]), 2)
+        self.assertEqual(bs.median([1, 2, 4, 9]), 3)
+        self.assertEqual(bs.median([5, 1, 3]), 3)
+
+    def test_ranges_that_touch_overlap(self):
+        self.assertTrue(bs.overlap({"min": 1, "max": 5}, {"min": 5, "max": 9}))
+        self.assertFalse(bs.overlap({"min": 1, "max": 4}, {"min": 5, "max": 9}))
+
+    def test_throughput_rounds_down_and_inflate_takes_the_check_count(self):
+        r = run_json("handler", "sorted", cycles=7)
+        self.assertEqual(bs.throughput(r, CHECK), 1000 * HZ // 7)
+        r = run_json("inflate", cycles=HZ)
+        self.assertEqual(bs.throughput(r, CHECK), 1000)
+
+
+class Schedule(unittest.TestCase):
+    def test_rounds_rotate_and_latency_runs_in_rounds_1_to_5(self):
+        lines = [line.split() for line in bs.schedule(CHECK)]
+        n = len(bs.CONFIGS)
+        self.assertEqual(len(lines), n + 5 * n + 5 * (n - 3))
+        names = [c[0] for c in bs.CONFIGS]
+        by_round = {}
+        for line in lines:
+            by_round.setdefault(int(line[0]), []).append(line[1])
+        self.assertEqual(by_round[0], names)
+        self.assertEqual(by_round[1], names)
+        self.assertEqual(by_round[2], names[1:] + names[:1])
+        self.assertEqual(by_round[6], [x for x in names[5:] + names[:5] if not x.startswith("latency")])
+        handler = next(line for line in lines if line[1] == "handler-map")
+        self.assertEqual(handler[2:], ["native", "--mode", "handler", "--levels", "map", "--peak", "300"])
+        zlib = next(line for line in lines if line[1] == "inflate-zlib")
+        self.assertEqual(zlib[2:], ["zlib", "--mode", "inflate"])
+
+
+class Validity(unittest.TestCase):
+    def reason(self, config, run, status=0):
+        return bs.invalid_reason(config, run, status, CHECK)
+
+    def test_valid_runs(self):
+        self.assertIsNone(self.reason("decode-packed", run_json("decode", build="packed")))
+        self.assertIsNone(self.reason("inflate-zlib", run_json("inflate", build="zlib")))
+        self.assertIsNone(self.reason("latency-map", run_json("latency", "map")))
+
+    def test_a_crash_or_a_missing_report(self):
+        self.assertIn("exit status 3", self.reason("handler-map", run_json("handler", "map"), 3))
+        self.assertIn("crashed", self.reason("handler-map", None, 0))
+
+    def test_the_wrong_build_or_mode(self):
+        self.assertIn("build has", self.reason("decode-packed", run_json("decode")))
+        self.assertIn("build has", self.reason("inflate-zlib", run_json("inflate")))
+        self.assertIn("ran mode", self.reason("handler-map", run_json("handler", "array")))
+
+    def test_other_vcpus_busy_for_more_than_5_percent(self):
+        r = run_json("handler", "map")
+        r["vcpus"]["other_busy_ticks"] = 25  # 250 ms of a 5 s run: exactly 5%
+        self.assertIsNone(self.reason("handler-map", r))
+        r["vcpus"]["other_busy_ticks"] = 26
+        self.assertIn("busy", self.reason("handler-map", r))
+        r["vcpus"]["other_busy_ticks"] = 0
+        r["vcpus"]["pinned"] = [0, 1]
+        self.assertIn("pinned", self.reason("handler-map", r))
+
+    def test_calibrations_that_differ_by_more_than_a_thousandth(self):
+        r = run_json("handler", "map")
+        r["timer"]["hz_after"] = HZ + HZ // 1000
+        self.assertIsNone(self.reason("handler-map", r))
+        r["timer"]["hz_after"] += 1
+        self.assertIn("calibrations", self.reason("handler-map", r))
+
+    def test_output_that_differs_from_the_correctness_run(self):
+        r = run_json("inflate")
+        r["stream_bytes"] -= 1
+        self.assertIn("decompressed", self.reason("inflate-zlib-ng", r))
+        r = run_json("decode")
+        r["messages_by_type"]["A"] -= 1
+        self.assertIn("by type", self.reason("decode-memcpy", r))
+        r = run_json("handler-memory", "sorted")
+        r["messages"] -= 1
+        self.assertIn("messages", self.reason("handler-memory-sorted", r))
+        r = run_json("handler", "sorted")
+        r["digests"][3]["digest"] = "ffffffffffffffff"
+        self.assertIn("digests", self.reason("handler-sorted", r))
+
+
+def configs(handler, latency_p99=None, latency_figures=True):
+    """Summaries by configuration: handler throughput ranges and latency p99 medians."""
+    out = {}
+    for s, (lo, med, hi) in handler.items():
+        out["handler-" + s] = {"figures": True, "messages_per_second": {"min": lo, "median": med, "max": hi}}
+        p99 = (latency_p99 or {}).get(s, 100)
+        out["latency-" + s] = {
+            "figures": latency_figures,
+            "latency_ns": {"all": {"p99_ns": {"median": p99, "min": p99, "max": p99}}},
+        }
+    for s in bs.STRUCTURES:
+        out.setdefault("handler-" + s, {"figures": False})
+        out.setdefault("latency-" + s, {"figures": False})
+    return out
+
+
+class Choices(unittest.TestCase):
+    def test_an_alternative_replaces_the_default_only_when_faster_without_overlap(self):
+        c = {"a": {"figures": True, "messages_per_second": {"min": 10, "median": 11, "max": 12}}}
+        c["b"] = {"figures": True, "messages_per_second": {"min": 13, "median": 14, "max": 15}}
+        self.assertEqual(bs.choose_alternative(c, "a", "b")["chosen"], "b")
+        c["b"]["messages_per_second"]["min"] = 12
+        self.assertEqual(bs.choose_alternative(c, "a", "b")["chosen"], "a")
+        c["b"] = {"figures": False}
+        self.assertEqual(bs.choose_alternative(c, "a", "b")["chosen"], "a")
+        c["b"] = {"figures": True, "messages_per_second": {"min": 1, "median": 2, "max": 3}}
+        self.assertEqual(bs.choose_alternative(c, "a", "b")["chosen"], "a")
+
+    def test_the_fastest_structure_without_overlap(self):
+        c = configs({"sorted": (10, 11, 12), "array": (13, 14, 15), "map": (1, 2, 3)}, {"array": 999})
+        r = bs.choose_structure(c)
+        self.assertEqual((r["candidates"], r["chosen"]), (["array"], "array"))
+
+    def test_overlapping_ranges_are_decided_by_p99(self):
+        c = configs({"sorted": (10, 11, 13), "array": (12, 14, 15), "map": (1, 2, 3)}, {"sorted": 50, "array": 60})
+        r = bs.choose_structure(c)
+        self.assertEqual((r["candidates"], r["chosen"]), (["sorted", "array"], "sorted"))
+
+    def test_candidates_overlap_a_fastest_one_not_each_other(self):
+        # map overlaps sorted, which overlaps array, the fastest; map does not overlap array.
+        c = configs({"sorted": (10, 12, 14), "array": (13, 15, 16), "map": (8, 9, 11)}, {"map": 1})
+        self.assertEqual(bs.choose_structure(c)["candidates"], ["sorted", "array"])
+
+    def test_a_p99_tie_goes_to_throughput_then_to_the_listed_order(self):
+        c = configs({"sorted": (10, 11, 15), "array": (12, 14, 15), "map": (1, 2, 3)}, {"sorted": 50, "array": 50})
+        self.assertEqual(bs.choose_structure(c)["chosen"], "array")
+        c = configs({"sorted": (10, 14, 15), "array": (12, 14, 15), "map": (13, 14, 15)}, {"sorted": 50, "array": 50, "map": 50})
+        self.assertEqual(bs.choose_structure(c)["chosen"], "sorted")
+        c = configs({"array": (12, 14, 15), "map": (13, 14, 15)}, {"array": 50, "map": 50})
+        self.assertEqual(bs.choose_structure(c)["chosen"], "array")
+
+    def test_a_structure_without_latency_figures_takes_no_part(self):
+        c = configs({"sorted": (10, 11, 12), "array": (13, 14, 15)})
+        c["latency-array"]["figures"] = False
+        r = bs.choose_structure(c)
+        self.assertEqual((r["taking_part"], r["chosen"]), (["sorted"], "sorted"))
+        r = bs.choose_structure(configs({"array": (13, 14, 15)}, latency_figures=False))
+        self.assertEqual((r["taking_part"], r["chosen"]), ([], "sorted"))
+
+
+FAKE = r'''#!/usr/bin/env python3
+# A stand-in for itchbook bench: writes a fixed report, slower for map and faster for array;
+# FAKE_FAIL_AT=NAME:N makes the Nth run of NAME invalid, FAKE_ALWAYS_FAIL=NAME every run crash.
+import json, os, sys
+args = sys.argv[1:]
+opt = {args[i]: args[i + 1] for i in range(2, len(args) - 1, 2)}
+mode, levels = opt["--mode"], opt.get("--levels")
+cycles = {"map": 6_000_000, "array": 2_000_000}.get(levels, 3_000_000)
+run = %(run)s
+run["mode"] = mode
+if levels:
+    run["levels"] = levels
+else:
+    run.pop("levels", None)
+run["cycles"] = cycles
+run["vcpus"]["pinned"] = sorted(os.sched_getaffinity(0))
+if mode == "inflate":
+    run.pop("messages", None)
+name = mode + "-" + (levels or "")
+count = os.path.join(os.environ["FAKE_STATE"], name)
+n = 1
+if os.path.exists(count):
+    with open(count) as f:
+        n = int(f.read()) + 1
+with open(count, "w") as f:
+    f.write(str(n))
+if os.environ.get("FAKE_FAIL_AT") == "%%s:%%d" %% (name, n):
+    run["digests"] = []
+if os.environ.get("FAKE_ALWAYS_FAIL") == name:
+    sys.exit(3)
+with open(opt["--out"], "w") as f:
+    json.dump(run, f)
+'''
+
+MICRO = r'''#!/bin/sh
+for a in "$@"; do case $a in --benchmark_out=*) echo '{}' > "${a#--benchmark_out=}";; esac; done
+'''
+
+
+class Slot(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.check = os.path.join(self.dir, "check.json")
+        with open(self.check, "w") as f:
+            json.dump(CHECK, f)
+        self.input = os.path.join(self.dir, "input.gz")
+        with open(self.input, "wb") as f:
+            f.write(b"x")
+        self.builds = []
+        for build in ("native", "packed", "zlib"):
+            d = os.path.join(self.dir, build, "build", "native")
+            os.makedirs(d)
+            run = run_json("latency", build=build)
+            run["messages_by_type"] = dict(BY_TYPE)
+            for name, text in (("itchbook", FAKE % {"run": repr(run)}), ("itchbook_micro", MICRO)):
+                path = os.path.join(d, name)
+                with open(path, "w") as f:
+                    f.write(text)
+                os.chmod(path, 0o755)
+            self.builds.append(os.path.join(self.dir, build))
+        os.makedirs(os.path.join(self.dir, "state"))
+
+    def slot(self, **env):
+        slot = os.path.join(self.dir, "slot")
+        e = dict(os.environ, BENCH_CPU="0", FAKE_STATE=os.path.join(self.dir, "state"), **env)
+        p = subprocess.run(
+            ["bash", os.path.join(ROOT, "scripts", "bench_slot.sh"), slot, self.input, self.check, *self.builds],
+            env=e,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(p.returncode, 0, p.stderr)
+        with open(os.path.join(slot, "runs.jsonl")) as f:
+            runs = [json.loads(line) for line in f]
+        with open(os.path.join(slot, "summary.json")) as f:
+            return runs, json.load(f)
+
+    def test_an_invalid_warm_up_is_not_repeated(self):
+        runs, summary = self.slot(FAKE_FAIL_AT="handler-sorted:1")
+        n = len(bs.CONFIGS)
+        self.assertEqual(len(runs), n + 5 * n + 5 * (n - 3))
+        failed = [(r["round"], r["config"], r["reason"]) for r in runs if not r["valid"]]
+        self.assertEqual(failed, [(0, "handler-sorted", "state digests differ from the correctness run")])
+        self.assertEqual(summary["configs"]["handler-sorted"]["valid_rounds"], 10)
+        choices = summary["choices"]
+        self.assertEqual(choices["level_structure"]["chosen"], "array")
+        self.assertEqual(choices["decoding"]["chosen"], "decode-memcpy")
+        self.assertEqual(choices["decompression"]["chosen"], "inflate-zlib-ng")
+        for build in ("native", "packed"):
+            self.assertTrue(os.path.exists(os.path.join(self.dir, "slot", f"micro-{build}.json")))
+
+    def test_an_invalid_run_is_repeated_at_the_end_of_its_round_and_counts_for_it(self):
+        runs, summary = self.slot(FAKE_FAIL_AT="handler-sorted:3")  # round 2, first attempt
+        mine = [(r["round"], r["attempt"], r["valid"]) for r in runs if r["config"] == "handler-sorted"]
+        self.assertEqual(mine[:4], [(0, 1, True), (1, 1, True), (2, 1, False), (2, 2, True)])
+        round2 = [r["config"] for r in runs if r["round"] == 2]
+        self.assertEqual(round2[-1], "handler-sorted")
+        self.assertEqual(len(round2), len(bs.CONFIGS) + 1)
+        s = summary["configs"]["handler-sorted"]
+        self.assertEqual((s["valid_rounds"], len(s["invalid"])), (10, 1))
+
+    def test_a_configuration_that_always_fails_gets_two_repeats_and_no_figures(self):
+        runs, summary = self.slot(FAKE_ALWAYS_FAIL="latency-array")
+        mine = [r for r in runs if r["config"] == "latency-array"]
+        self.assertEqual(len(mine), 1 + 5 + 2)
+        self.assertEqual([r["attempt"] for r in mine if r["round"] == 1], [1, 2, 3])
+        s = summary["configs"]["latency-array"]
+        self.assertEqual((s["valid_rounds"], s["figures"]), (0, False))
+        self.assertEqual(summary["choices"]["level_structure"]["taking_part"], ["sorted", "map"])
+
+
+if __name__ == "__main__":
+    unittest.main()
