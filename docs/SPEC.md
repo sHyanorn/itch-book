@@ -127,7 +127,7 @@ An uncrossed book is not among them. The specification says Market Hours orders 
 | Command | Output |
 |---|---|
 | `itchbook check FILE` | JSON: message counts by type and by symbol, the symbol ranking of R-b, checks C1 to C6, A1 to A3 with K1 to K4 by symbol, `C` messages by Printable flag and best price, peak live orders, digests, input bytes |
-| `itchbook dump FILE --symbols S1,S2 --depth 5 --out DIR` | One CSV per symbol: a row after each book message of that symbol, with the top levels of both sides |
+| `itchbook dump FILE --symbols S1,S2 --depth 5 --out DIR` | One CSV per symbol: a row after each book message of that symbol, with the top levels of both sides and a flag on each `E` that failed A2 on a crossed or locked book (PROTOCOL.md 4.3); the report also goes to `DIR/dump.json` |
 | `itchbook inflate FILE --out PATH` | The decompressed stream, for martinobdl/ITCH |
 | `itchbook bench FILE --mode inflate\|decode\|handler\|latency\|handler-memory` | JSON: timings, rounds, build and machine description, digests |
 
