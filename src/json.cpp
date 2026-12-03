@@ -10,7 +10,7 @@ std::string json_escape(std::string_view s) {
     if (c == '"' || c == '\\') {
       r += '\\';
       r += c;
-    } else if (u < 0x20 || u >= 0x7F) {
+    } else if (u < 0x20) {  // JSON requires these escaped; UTF-8 bytes pass through
       r += "\\u00";
       r += kHex[u >> 4];
       r += kHex[u & 0xF];

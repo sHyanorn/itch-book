@@ -54,7 +54,7 @@ void RunLog::finish(int exit_status, const std::vector<std::string>& outputs) {
   for (const auto& o : outputs) {
     j.begin_object().value("path", o);
     if (std::filesystem::exists(o)) {
-      j.value("sha256", to_hex(sha256_file(o)));
+      j.value("sha256", sha256_file(o));
     } else {
       j.null("sha256");
     }

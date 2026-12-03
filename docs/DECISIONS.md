@@ -127,3 +127,9 @@ Format: ID, date, decision, rationale, alternatives. Append new decisions at the
 - Decision: The code is released under the MIT licence
 - Rationale: Permissive, and compatible with the licences of the dependencies: BSD-3-Clause (GoogleTest), Apache-2.0 (Google Benchmark) and zlib (zlib-ng)
 - Alternatives: Apache-2.0 (adds a patent grant and a NOTICE convention the project does not need)
+
+## D022 SHA-256 through the system's coreutils
+- Date: 2026-12-03
+- Decision: The SHA-256 digests of PROTOCOL.md sections 1.4 and 1.5 (the final file's first MiB, every output of a logged run) are computed by running coreutils `sha256sum`, with `head -c` for a prefix, through `posix_spawnp` without a shell. A missing tool, a nonzero exit status or output that is not a digest line stops the run with an error. Tests check the FIPS 180-4 examples and the failure when the tools cannot be found
+- Rationale: Hashing is not written here (CLAUDE.md asks for mature implementations of such code), and none of the pinned dependencies provides SHA-256. coreutils is installed in WSL on the laptop and on CI's `ubuntu-24.04` image, so nothing is added; the version is recorded by the machine check
+- Alternatives: an implementation written here (hashing code to maintain and trust); a library such as OpenSSL's libcrypto (a new dependency, and the system package needs root on the laptop)

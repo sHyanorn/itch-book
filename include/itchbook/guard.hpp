@@ -15,7 +15,7 @@ namespace itchbook {
 
 struct FileFingerprint {
   std::uint64_t size;
-  std::optional<Sha256::Digest> first_mib_sha256;  // unset: the size alone identifies the file
+  std::optional<std::string> first_mib_sha256;  // hex; unset: the size alone identifies the file
 };
 
 // The final file, 12302019.NASDAQ_ITCH50.gz. The SHA-256 of its first MiB is committed once the

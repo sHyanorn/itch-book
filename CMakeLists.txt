@@ -68,6 +68,7 @@ if(ITCHBOOK_BUILD_TESTS)
     tests/test_endian.cpp
     tests/test_framing.cpp
     tests/test_guard.cpp
+    tests/test_json.cpp
     tests/test_messages.cpp
     tests/test_sha256.cpp
   )

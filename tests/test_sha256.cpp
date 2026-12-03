@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <cstdlib>
 #include <string>
 
 #include "itchbook/sha256.hpp"
@@ -7,43 +8,42 @@
 
 namespace {
 
-using itchbook::Sha256;
-using itchbook::to_hex;
+using itchbook::sha256_file;
+using itchbook::test::Bytes;
+using itchbook::test::TempFile;
 
-std::string hash(const std::string& s, std::size_t chunk) {
-  Sha256 sha;
-  for (std::size_t i = 0; i < s.size(); i += chunk) {
-    const std::size_t n = s.size() - i < chunk ? s.size() - i : chunk;
-    sha.update(reinterpret_cast<const std::uint8_t*>(s.data() + i), n);
-  }
-  return to_hex(sha.finish());
-}
+TempFile file_of(const std::string& s) { return TempFile(Bytes(s.begin(), s.end())); }
 
-// The examples of FIPS 180-4 (NIST CSRC example values), each fed in chunks of several sizes.
+constexpr const char* kEmpty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+constexpr const char* kAbc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+constexpr const char* k448 = "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1";
+constexpr const char* kMillion = "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0";
+const std::string k448Text = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+
+// The examples of FIPS 180-4 (NIST CSRC example values).
 TEST(Sha256, MatchesTheFipsExamples) {
-  const std::string million(1'000'000, 'a');
-  const std::pair<std::string, std::string> cases[] = {
-      {"", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
-      {"abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"},
-      {"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
-       "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"},
-      {million, "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"},
-  };
-  for (const auto& [input, digest] : cases) {
-    for (const std::size_t chunk : {1u, 7u, 63u, 64u, 65u, 1000u}) {
-      if (input.size() > 100'000 && chunk < 63) continue;
-      EXPECT_EQ(hash(input, chunk), digest) << input.size() << " bytes in chunks of " << chunk;
-    }
-  }
+  EXPECT_EQ(sha256_file(file_of("").path()), kEmpty);
+  EXPECT_EQ(sha256_file(file_of("abc").path()), kAbc);
+  EXPECT_EQ(sha256_file(file_of(k448Text).path()), k448);
+  EXPECT_EQ(sha256_file(file_of(std::string(1'000'000, 'a')).path()), kMillion);
 }
 
-TEST(Sha256, HashesAFileAndItsPrefix) {
-  const std::string text = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
-  itchbook::test::TempFile f(itchbook::test::Bytes(text.begin(), text.end()));
-  EXPECT_EQ(to_hex(itchbook::sha256_file(f.path())),
-            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
-  EXPECT_EQ(to_hex(itchbook::sha256_file(f.path(), 3)),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+TEST(Sha256, HashesAPrefix) {
+  const TempFile f = file_of(k448Text);
+  EXPECT_EQ(sha256_file(f.path(), 3), kAbc);
+  EXPECT_EQ(sha256_file(f.path(), 0), kEmpty);
+  EXPECT_EQ(sha256_file(f.path(), 1'000), k448);  // longer than the file
+}
+
+TEST(Sha256, FailsLoudly) {
+  EXPECT_THROW(sha256_file("/nonexistent/file"), std::runtime_error);
+  const TempFile f = file_of("abc");
+  const std::string path = std::getenv("PATH");
+  setenv("PATH", "/nonexistent", 1);  // neither head nor sha256sum can be found
+  EXPECT_THROW(sha256_file(f.path()), std::runtime_error);
+  EXPECT_THROW(sha256_file(f.path(), 3), std::runtime_error);
+  setenv("PATH", path.c_str(), 1);
+  EXPECT_EQ(sha256_file(f.path()), kAbc);
 }
 
 }  // namespace

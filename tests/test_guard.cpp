@@ -99,10 +99,9 @@ TEST(RunLog, ARunOnTheFinalFileWritesStartAndEndLines) {
   EXPECT_NE(log[0].find("\"command\":[\"itchbook\",\"check\""), std::string::npos);
   EXPECT_NE(log[1].find("\"event\":\"end\""), std::string::npos);
   EXPECT_NE(log[1].find("\"exit_status\":0"), std::string::npos);
-  EXPECT_NE(log[1].find("\"sha256\":\"" + to_hex(sha256_file(dir + "/check.json")) + "\""),
+  EXPECT_NE(log[1].find("\"sha256\":\"" + sha256_file(dir + "/check.json") + "\""),
             std::string::npos);
-  EXPECT_NE(log[3].find("\"sha256\":\"" + to_hex(sha256_file(dir + "/raw")) + "\""),
-            std::string::npos);
+  EXPECT_NE(log[3].find("\"sha256\":\"" + sha256_file(dir + "/raw") + "\""), std::string::npos);
   std::filesystem::remove_all(dir);
 }
 

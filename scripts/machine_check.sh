@@ -20,6 +20,7 @@ section "Compiler and tools"
 "$CXX" --version | head -1
 cmake --version | head -1
 python3 --version
+sha256sum --version | head -1  # coreutils, used for SHA-256 (D022)
 section "Sanitizer runtimes"
 probe=$(mktemp -d)
 printf 'int main(){int a[2]={0,1};return a[1]-1;}\n' > "$probe/p.cpp"
