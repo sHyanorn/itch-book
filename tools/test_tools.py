@@ -143,6 +143,85 @@ class Compare(unittest.TestCase):
         self.assertEqual(s["alignment_mismatch"], {"row": 2, "references": ["meatpy"]})
         self.assertEqual((s["rows"], s["status"]), (1, "not met"))
 
+    def test_a_row_of_a_failed_a1_message_is_unpaired_for_a_reference_without_it(self):
+        f = Files(self.dir.name)
+        book = levels(bid=(1_000_000, 100))
+        f.row(("1", "A", "7"), book)
+        f.row(("2", "E", "9"), book, a1="1")  # unknown reference: neither reference has a row
+        f.m.pop()
+        f.p.pop()
+        f.row(("3", "X", "7"), book, a1="1")  # MeatPy still has the reference: it has a row
+        f.m.pop()
+        f.row(("4", "E", "8"), book, a1="2")  # another symbol's order
+        f.m.pop()
+        f.row(("5", "A", "10"), levels(bid=(1_000_000, 100), ask=(1_010_000, 5)))
+        s = self.run_symbol(f)
+        self.assertEqual((s["rows"], s["agree"], s["r1"], s["status"]), (5, 2, 0, "met"))
+        self.assertEqual(s["unpaired"], {"martinobdl": 3, "meatpy": 1})
+        self.assertIsNone(s["alignment_mismatch"])
+
+    def test_a_flagged_row_that_a_reference_has_is_compared(self):
+        f = Files(self.dir.name)
+        f.row(("1", "A", "7"), levels(bid=(1_000_000, 100)))
+        f.row(("2", "X", "7"), levels(bid=(1_000_000, 100)), a1="1",
+              p=levels(bid=(1_000_000, 90)))
+        s = self.run_symbol(f)
+        self.assertEqual(s["unpaired"], {"martinobdl": 0, "meatpy": 0})
+        self.assertEqual((s["r2_unexplained"]["meatpy"], s["status"]), (1, "not met"))
+
+    def test_an_unpaired_row_that_disagrees_with_the_other_reference_is_r1(self):
+        f = Files(self.dir.name)
+        f.row(("1", "A", "7"), levels(bid=(1_000_000, 100)))
+        f.row(("2", "X", "7"), levels(bid=(1_000_000, 100)), a1="1",
+              p=levels(bid=(1_000_000, 90)))
+        f.m.pop()
+        s = self.run_symbol(f)
+        self.assertEqual((s["r1"], s["unpaired"]["martinobdl"], s["status"]), (1, 0, "not met"))
+
+    def test_a_row_missing_from_a_reference_stops_unless_flagged_kind_1_or_2(self):
+        for a1 in ("0", "3", "4"):
+            f = Files(os.path.join(self.dir.name, a1))
+            f.row(("1", "A", "7"), levels(bid=(1_000_000, 100)))
+            f.row(("2", "X", "7"), levels(bid=(1_000_000, 100)), a1=a1)
+            f.m.pop()
+            f.row(("3", "D", "7"), EMPTY)
+            s = self.run_symbol(f)
+            self.assertEqual(s["alignment_mismatch"], {"row": 2, "references": ["martinobdl"]})
+            self.assertEqual((s["rows"], s["status"]), (1, "not met"))
+
+    def test_a_reference_row_this_book_lacks_stops_the_symbol(self):
+        # The symbol whose order a message of another symbol named: martinobdl/ITCH has a row.
+        f = Files(self.dir.name)
+        f.row(("1", "A", "7"), levels(bid=(1_000_000, 100)))
+        f.row(("2", "E", "7"), levels(bid=(1_000_000, 90)))
+        f.row(("3", "A", "8"), levels(bid=(1_000_000, 90), ask=(1_010_000, 5)))
+        del f.ours[1]
+        del f.p[1]
+        s = self.run_symbol(f)
+        self.assertEqual(s["alignment_mismatch"], {"row": 2, "references": ["martinobdl"]})
+
+    def test_rows_a_reference_has_after_this_books_last_stop_the_symbol(self):
+        f = Files(self.dir.name)
+        f.row(("1", "A", "7"), levels(bid=(1_000_000, 100)))
+        f.row(("2", "D", "7"), EMPTY)
+        del f.ours[1]
+        del f.m[1]
+        s = self.run_symbol(f)
+        self.assertEqual(s["alignment_mismatch"], {"row": 2, "references": ["meatpy"]})
+        self.assertEqual((s["rows"], s["status"]), (1, "not met"))
+
+    def test_k3_reads_each_references_last_paired_row(self):
+        f = Files(self.dir.name)
+        crossed = levels(bid=(1_000_000, 100), ask=(990_000, 100))
+        f.row(("1", "A", "1"), levels(bid=(1_000_000, 100)))
+        f.row(("2", "A", "2"), crossed)
+        f.row(("3", "D", "9"), crossed, a1="1")  # unpaired for both
+        f.m.pop()
+        f.p.pop()
+        f.row(("4", "E", "1"), crossed, flag="1")
+        s = self.run_symbol(f)
+        self.assertEqual((s["k3_candidates"], s["k3"]), (1, 1))
+
     def test_martinobdl_p_rows_are_dropped(self):
         f = Files(self.dir.name)
         f.row(("1", "A", "7"), levels(bid=(1_000_000, 100)))

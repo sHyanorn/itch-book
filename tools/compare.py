@@ -34,6 +34,10 @@ MARTINOBDL_TYPE = {"A": "A", "F": "A", "E": "E", "C": "C", "X": "D", "D": "D", "
 # shows one.
 MECHANISMS = []
 
+# A1 kinds (the dump's a1 column, PROTOCOL.md 4.2) whose row a reference may lack: unknown
+# reference and other locate, where the reference does not hold the order for the symbol.
+UNPAIRED_A1_KINDS = ("1", "2")
+
 
 def martinobdl_price(raw):
     """This book's price as martinobdl/ITCH prints it: the double raw / 10000 through an output
@@ -118,7 +122,8 @@ def compare_symbol(symbol, args, martinobdl_run, meatpy_run, details, run_reason
         "r2": {},
         "r2_unexplained": {"martinobdl": 0, "meatpy": 0},
         "r1": 0,
-        "high_priced": {"agree": 0, "r2": 0, "r1": 0},
+        "unpaired": {"martinobdl": 0, "meatpy": 0},
+        "high_priced": {"agree": 0, "unpaired": 0, "r2": 0, "r1": 0},
         "alignment_mismatch": None,
         "k3_candidates": 0,
         "k3": 0,
@@ -144,50 +149,64 @@ def compare_symbol(symbol, args, martinobdl_run, meatpy_run, details, run_reason
         s["reason"] = "; ".join(reasons)
         return s
 
-    sentinel = object()
     ours_it = read_rows(ours_path)
     m_it = martinobdl_rows(m_book, m_msg)
     p_it = read_rows(p_path)
-    prev_m = prev_p = None
+    m_next, p_next = next(m_it, None), next(p_it, None)
+    prev_m = prev_p = None  # each reference's last paired row, for K3
     shown = {"r2": 0, "r1": 0}
-    while True:
-        o = next(ours_it, sentinel)
-        m = next(m_it, sentinel)
-        p = next(p_it, sentinel)
-        if o is sentinel and m is sentinel and p is sentinel:
-            break
-        mismatch = []
-        if o is sentinel or m is sentinel or m[0] != (o[0], MARTINOBDL_TYPE[o[1]], o[2]):
-            mismatch.append("martinobdl")
-        if o is sentinel or p is sentinel or tuple(p[:3]) != (o[0], o[1], o[2]):
-            mismatch.append("meatpy")
+    for o in ours_it:
+        # A row this book wrote for a message whose order it did not hold for the symbol is
+        # unpaired for a reference whose next row has another key (PROTOCOL.md 5.5).
+        may_be_unpaired = o[4] in UNPAIRED_A1_KINDS
+        m_key, p_key = (o[0], MARTINOBDL_TYPE[o[1]], o[2]), (o[0], o[1], o[2])
+        m = m_next if m_next is not None and m_next[0] == m_key else None
+        p = p_next if p_next is not None and tuple(p_next[:3]) == p_key else None
+        mismatch = [ref for ref, row in (("martinobdl", m), ("meatpy", p))
+                    if row is None and not may_be_unpaired]
         if mismatch:
             s["alignment_mismatch"] = {"row": s["rows"] + 1, "references": mismatch}
             details.append({"symbol": symbol, "class": "alignment", "row": s["rows"] + 1,
-                            "ours": None if o is sentinel else o,
-                            "martinobdl": None if m is sentinel else list(m[0]) + m[1],
-                            "meatpy": None if p is sentinel else p})
+                            "ours": o,
+                            "martinobdl": None if m_next is None else list(m_next[0]) + m_next[1],
+                            "meatpy": p_next})
             break
-        if len(o) != 5 + LEVEL_FIELDS or len(m[1]) != LEVEL_FIELDS or len(p) != 3 + LEVEL_FIELDS:
+        if (len(o) != 5 + LEVEL_FIELDS or (m is not None and len(m[1]) != LEVEL_FIELDS)
+                or (p is not None and len(p) != 3 + LEVEL_FIELDS)):
             raise ValueError(f"{symbol}: rows must hold {DEPTH} levels per side")
+        if m is not None:
+            m_next = next(m_it, None)
+        if p is not None:
+            p_next = next(p_it, None)
         s["rows"] += 1
         levels = o[5:]
-        m_levels = m[1]
-        p_levels = p[3:]
+        m_levels = None if m is None else m[1]
+        p_levels = None if p is None else p[3:]
         if o[3] == "1":  # an E that failed A2 on this book's crossed or locked book
             s["k3_candidates"] += 1
             if (prev_m is not None and crossed(prev_m, float)
                     and prev_p is not None and crossed(prev_p, int)):
                 s["k3"] += 1
-        prev_m, prev_p = m_levels, p_levels
-        with_m = agrees_martinobdl(levels, m_levels)
-        with_p = levels == p_levels
+        prev_m = prev_m if m is None else m_levels
+        prev_p = prev_p if p is None else p_levels
+        with_m = m is not None and agrees_martinobdl(levels, m_levels)
+        with_p = p is not None and levels == p_levels
         high = high_priced(levels)
-        if with_m and with_p:
+        if m is None or p is None:
+            # Unpaired with one or both references: allowed if it agrees with any that has a row.
+            if (m is None or with_m) and (p is None or with_p):
+                s["unpaired"]["martinobdl"] += m is None
+                s["unpaired"]["meatpy"] += p is None
+                s["high_priced"]["unpaired"] += high
+                continue
+            s["r1"] += 1
+            s["high_priced"]["r1"] += high
+            cls = "r1"
+        elif with_m and with_p:
             s["agree"] += 1
             s["high_priced"]["agree"] += high
             continue
-        if with_m or with_p:
+        elif with_m or with_p:
             ref = "meatpy" if with_m else "martinobdl"  # the reference this book disagrees with
             context = {"ours": o, "martinobdl": m_levels, "meatpy": p_levels, "disagrees": ref}
             mech = next((mid for mid, mref, rule in MECHANISMS if mref == ref and rule(context)),
@@ -205,7 +224,16 @@ def compare_symbol(symbol, args, martinobdl_run, meatpy_run, details, run_reason
         if shown[cls] < DETAILS_PER_CLASS:
             shown[cls] += 1
             details.append({"symbol": symbol, "class": cls, "row": s["rows"], "ours": o,
-                            "martinobdl": list(m[0]) + m_levels, "meatpy": p})
+                            "martinobdl": None if m is None else list(m[0]) + m_levels,
+                            "meatpy": p})
+    else:
+        left = [ref for ref, row in (("martinobdl", m_next), ("meatpy", p_next)) if row is not None]
+        if left:  # a reference has rows after this book's last
+            s["alignment_mismatch"] = {"row": s["rows"] + 1, "references": left}
+            details.append({"symbol": symbol, "class": "alignment", "row": s["rows"] + 1,
+                            "ours": None,
+                            "martinobdl": None if m_next is None else list(m_next[0]) + m_next[1],
+                            "meatpy": p_next})
     unexplained = sum(s["r2_unexplained"].values())
     s["status"] = ("not met" if s["alignment_mismatch"] or s["r1"] or unexplained else "met")
     return s
