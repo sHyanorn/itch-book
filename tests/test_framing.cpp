@@ -1,0 +1,125 @@
+#include <gtest/gtest.h>
+
+#include <tuple>
+#include <vector>
+
+#include "itchbook/frame_reader.hpp"
+#include "itchbook/gzip_reader.hpp"
+#include "synth.hpp"
+
+namespace {
+
+using namespace itchbook;
+using namespace itchbook::test;
+
+using Frame = std::tuple<std::uint64_t, Bytes>;
+
+// A stream of frames of many lengths, an end frame among them.
+Stream sample_stream() {
+  Stream s;
+  s.system_event('O', 1).directory(1, "AAPL", 2).add(1, 10, 'B', 100, 1'500'000, 3);
+  s.replace(1, 10, 11, 50, 1'499'900, 4).trade(1, 5).cancel(1, 11, 10, 6).del(1, 11, 7);
+  s.end_frame();
+  return s;
+}
+
+// The frames of a byte string, found without FrameReader.
+std::vector<Frame> reference_frames(const Bytes& b) {
+  std::vector<Frame> out;
+  for (std::size_t pos = 0; pos + 2 <= b.size();) {
+    const std::size_t len = (std::size_t{b[pos]} << 8) | b[pos + 1];
+    out.emplace_back(pos, Bytes(b.begin() + static_cast<std::ptrdiff_t>(pos + 2),
+                                b.begin() + static_cast<std::ptrdiff_t>(pos + 2 + len)));
+    pos += 2 + len;
+  }
+  return out;
+}
+
+template <class Source>
+std::vector<Frame> read_all(Source& src, std::size_t block) {
+  FrameReader<Source> reader(src, block);
+  std::vector<Frame> out;
+  while (reader.next_block([&](std::uint64_t off, const std::uint8_t* p, std::size_t len) {
+    out.emplace_back(off, Bytes(p, p + len));
+  })) {
+  }
+  return out;
+}
+
+TEST(FrameReader, CarriesFramesAcrossEveryBlockBoundary) {
+  const Bytes b = sample_stream().bytes;
+  const auto expected = reference_frames(b);
+  ASSERT_EQ(expected.size(), 8u);
+  // Every block size up to the stream's length puts a block boundary at every byte position.
+  for (std::size_t block = 1; block <= b.size(); ++block) {
+    MemorySource src(b.data(), b.size());
+    EXPECT_EQ(read_all(src, block), expected) << "block " << block;
+  }
+}
+
+TEST(FrameReader, ReportsAStreamEndingInsideAFrame) {
+  const Bytes full = sample_stream().bytes;
+  const auto frames = reference_frames(full);
+  for (std::size_t cut = 1; cut < full.size(); ++cut) {
+    bool at_boundary = false;
+    for (const auto& [off, payload] : frames) at_boundary |= (off == cut);
+    if (at_boundary) continue;
+    MemorySource src(full.data(), cut);
+    EXPECT_THROW(read_all(src, 16), TruncatedStream) << "cut " << cut;
+  }
+}
+
+TEST(GzipReader, ReadsEveryMemberWithFramesSplitAnywhere) {
+  Stream s;
+  for (std::uint64_t i = 0; i < 2000; ++i)
+    s.add(1, i + 1, 'S', 100, 1'000'000 + 100 * static_cast<std::uint32_t>(i % 50));
+  const auto expected = reference_frames(s.bytes);
+  for (const std::size_t members : {1u, 2u, 7u}) {
+    TempFile f(gzip(s.bytes, members));
+    for (const std::size_t block : {1u, 37u, 4096u, 1u << 20}) {
+      GzipReader gz(f.path());
+      EXPECT_EQ(read_all(gz, block), expected) << members << " members, block " << block;
+      EXPECT_EQ(gz.members(), members);
+    }
+  }
+}
+
+TEST(GzipReader, RejectsADamagedTrailer) {
+  const Bytes plain = sample_stream().bytes;
+  const Bytes good = gzip(plain);
+  // The trailer is CRC-32 (4 bytes) then the length modulo 2^32 (4 bytes).
+  for (const std::size_t from_end : {8u, 5u, 4u, 1u}) {
+    Bytes bad = good;
+    bad[bad.size() - from_end] ^= 0x01;
+    TempFile f(bad);
+    GzipReader gz(f.path());
+    EXPECT_THROW(read_all(gz, 64), GzipError) << "byte " << from_end << " from the end";
+  }
+}
+
+TEST(GzipReader, RejectsATruncatedFile) {
+  const Bytes good = gzip(sample_stream().bytes, 2);
+  for (const std::size_t keep :
+       {good.size() - 1, good.size() - 8, good.size() / 2, std::size_t{10}}) {
+    TempFile f(Bytes(good.begin(), good.begin() + static_cast<std::ptrdiff_t>(keep)));
+    GzipReader gz(f.path());
+    EXPECT_THROW(read_all(gz, 64), GzipError) << "kept " << keep << " bytes";
+  }
+}
+
+TEST(GzipReader, RejectsBytesAfterTheLastMember) {
+  Bytes data = gzip(sample_stream().bytes);
+  data.push_back(0x00);
+  TempFile f(data);
+  GzipReader gz(f.path());
+  EXPECT_THROW(read_all(gz, 64), GzipError);
+}
+
+TEST(GzipReader, ReadsAnEmptyFileAsAnEmptyStream) {
+  TempFile f(Bytes{});
+  GzipReader gz(f.path());
+  EXPECT_TRUE(read_all(gz, 64).empty());
+  EXPECT_EQ(gz.members(), 0u);
+}
+
+}  // namespace

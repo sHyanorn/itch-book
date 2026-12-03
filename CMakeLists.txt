@@ -19,11 +19,12 @@ target_compile_options(itchbook_warnings INTERFACE -Wall -Wextra -Wpedantic -Wsh
                                                    $<$<BOOL:${ITCHBOOK_WERROR}>:-Werror>)
 
 add_library(itchbook_core
+  src/gzip_reader.cpp
   src/messages.cpp
   src/timer.cpp
 )
 target_include_directories(itchbook_core PUBLIC include)
-target_link_libraries(itchbook_core PRIVATE itchbook_warnings)
+target_link_libraries(itchbook_core PUBLIC ${ITCHBOOK_ZLIB_TARGET} PRIVATE itchbook_warnings)
 target_compile_definitions(itchbook_core
   PUBLIC $<$<BOOL:${ITCHBOOK_DECODE_PACKED}>:ITCHBOOK_DECODE_PACKED>)
 
@@ -36,6 +37,7 @@ if(ITCHBOOK_BUILD_TESTS)
     tests/alloc_counter.cpp
     tests/test_alloc_counter.cpp
     tests/test_endian.cpp
+    tests/test_framing.cpp
     tests/test_messages.cpp
   )
   target_link_libraries(itchbook_tests PRIVATE itchbook_core itchbook_warnings GTest::gtest_main)

@@ -22,3 +22,36 @@ if(ITCHBOOK_BUILD_BENCHMARKS)
     EXCLUDE_FROM_ALL SYSTEM)
   FetchContent_MakeAvailable(benchmark)
 endif()
+
+# The decompression library of D006: zlib-ng in zlib-compatible mode by default, zlib for the
+# comparison of PROTOCOL.md 6.8. Linked statically (PROTOCOL.md 6.2).
+set(ITCHBOOK_INFLATE_LIB "zlib-ng" CACHE STRING "zlib-ng or zlib")
+set_property(CACHE ITCHBOOK_INFLATE_LIB PROPERTY STRINGS zlib-ng zlib)
+if(ITCHBOOK_INFLATE_LIB STREQUAL "zlib-ng")
+  set(ZLIB_COMPAT ON CACHE BOOL "" FORCE)
+  set(ZLIB_ENABLE_TESTS OFF CACHE BOOL "" FORCE)
+  set(ZLIBNG_ENABLE_TESTS OFF CACHE BOOL "" FORCE)
+  set(WITH_GTEST OFF CACHE BOOL "" FORCE)
+  set(SKIP_INSTALL_ALL ON CACHE BOOL "" FORCE)
+  FetchContent_Declare(zlib-ng
+    GIT_REPOSITORY https://github.com/zlib-ng/zlib-ng.git
+    GIT_TAG 12731092979c6d07f42da27da673a9f6c7b13586 # 2.3.3
+    EXCLUDE_FROM_ALL SYSTEM)
+  set(BUILD_TESTING_SAVED ${BUILD_TESTING})
+  set(BUILD_TESTING OFF)
+  FetchContent_MakeAvailable(zlib-ng)
+  set(BUILD_TESTING ${BUILD_TESTING_SAVED})
+  set(ITCHBOOK_ZLIB_TARGET zlib-ng)
+elseif(ITCHBOOK_INFLATE_LIB STREQUAL "zlib")
+  set(ZLIB_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+  set(ZLIB_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+  set(ZLIB_INSTALL OFF CACHE BOOL "" FORCE)
+  FetchContent_Declare(zlib
+    GIT_REPOSITORY https://github.com/madler/zlib.git
+    GIT_TAG 99623ef7097352da7993ba614161fd6a311e046e # v1.4
+    EXCLUDE_FROM_ALL SYSTEM)
+  FetchContent_MakeAvailable(zlib)
+  set(ITCHBOOK_ZLIB_TARGET zlibstatic)
+else()
+  message(FATAL_ERROR "ITCHBOOK_INFLATE_LIB must be zlib-ng or zlib, not ${ITCHBOOK_INFLATE_LIB}")
+endif()
