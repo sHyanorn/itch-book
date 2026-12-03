@@ -1,0 +1,222 @@
+"""Tests of tools/compare.py and tools/meatpy_dump.py on synthetic rows; MeatPy is not needed.
+
+Run: python3 -m unittest discover -s tools
+"""
+
+import json
+import os
+import re
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import compare
+import meatpy_dump
+
+EMPTY = [""] * 20
+
+
+def levels(bid=None, ask=None):
+    """Level 1 only: (price, shares) per side; prices with four implied decimals."""
+    row = list(EMPTY)
+    if bid:
+        row[0:2] = [str(bid[0]), str(bid[1])]
+    if ask:
+        row[2:4] = [str(ask[0]), str(ask[1])]
+    return row
+
+
+def m_levels(row):
+    """martinobdl/ITCH's text for the same levels."""
+    return [compare.martinobdl_price(int(v)) if v and i % 2 == 0 else v for i, v in enumerate(row)]
+
+
+class Files:
+    """One symbol's rows from the three implementations, written as the tools write them."""
+
+    def __init__(self, tmp, symbol="S1"):
+        self.tmp, self.symbol = tmp, symbol
+        self.ours, self.m, self.p = [], [], []
+
+    def row(self, key, ours, m=None, p=None, flag="0"):
+        ts, mtype, ref = key
+        self.ours.append([ts, mtype, ref, flag] + ours)
+        self.m.append(([ts, compare.MARTINOBDL_TYPE[mtype], ref], m_levels(ours if m is None else m)))
+        self.p.append([ts, mtype, ref] + (ours if p is None else p))
+        return self
+
+    def write(self):
+        d = {k: os.path.join(self.tmp, k) for k in ("ours", "martinobdl", "meatpy")}
+        for path in d.values():
+            os.makedirs(path, exist_ok=True)
+        with open(os.path.join(d["ours"], self.symbol + ".csv"), "w") as f:
+            f.write("header\n" + "".join(",".join(r) + "\n" for r in self.ours))
+        with open(os.path.join(d["meatpy"], self.symbol + ".csv"), "w") as f:
+            f.write("header\n" + "".join(",".join(r) + "\n" for r in self.p))
+        book = os.path.join(d["martinobdl"], f"raw_{self.symbol}_book_5.csv")
+        msg = os.path.join(d["martinobdl"], f"raw_{self.symbol}_message.csv")
+        with open(book, "w") as fb, open(msg, "w") as fm:
+            fb.write("header\n")
+            fm.write("header\n")
+            for key, lv in self.m:
+                fb.write(",".join([key[0]] + lv) + "\n")
+                fm.write(",".join(key + ["0", "", "", "", "", "", "", "", ""]) + "\n")
+        with open(os.path.join(d["martinobdl"], "martinobdl-runs.jsonl"), "w") as f:
+            f.write(json.dumps({"symbol": self.symbol, "exit_status": 0, "seconds": 1}) + "\n")
+        with open(os.path.join(d["meatpy"], "meatpy-runs.jsonl"), "w") as f:
+            f.write(json.dumps({"symbol": self.symbol, "completed": True, "rows": len(self.p),
+                                "exceptions": {}, "seconds": 1}) + "\n")
+        return argparse_like(**d)
+
+
+class argparse_like:
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+
+
+def check_json(crossed=0, k4=0, a1=0, symbol="S1"):
+    return {"completed": True, "completeness": "met",
+            "r_a": {"a1_failures_total": a1, "e_messages": {"k4_if_not_k3": k4},
+                    "by_symbol": [{"symbol": symbol, "crossed_or_locked_pending_r_b": crossed}]}}
+
+
+class Compare(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def run_symbol(self, files):
+        args = files.write()
+        runs_m = compare.read_runs(os.path.join(args.martinobdl, "martinobdl-runs.jsonl"))
+        runs_p = compare.read_runs(os.path.join(args.meatpy, "meatpy-runs.jsonl"))
+        details = []
+        return compare.compare_symbol("S1", args, runs_m["S1"], runs_p["S1"], details)
+
+    def test_rows_that_agree_with_both_references_are_met(self):
+        f = Files(self.dir.name)
+        f.row(("1", "A", "7"), levels(bid=(1_000_000, 100)))
+        f.row(("2", "F", "8"), levels(bid=(1_000_000, 100), ask=(1_010_000, 5)))
+        f.row(("3", "X", "8"), levels(bid=(1_000_000, 100), ask=(1_010_000, 4)))
+        f.row(("4", "U", "9"), levels(bid=(1_000_000, 100), ask=(1_020_000, 4)))
+        s = self.run_symbol(f)
+        self.assertEqual((s["rows"], s["agree"], s["r1"], s["status"]), (4, 4, 0, "met"))
+
+    def test_martinobdl_compares_six_significant_digits(self):
+        f = Files(self.dir.name)
+        # 12,345.6789 prints as 12345.7: a high-priced row agrees within six digits.
+        ours = levels(bid=(123_456_789, 1))
+        f.row(("1", "A", "7"), ours, m=levels(bid=(123_457_000, 1)))
+        s = self.run_symbol(f)
+        self.assertEqual((s["agree"], s["high_priced"]["agree"]), (1, 1))
+
+    def test_a_row_that_agrees_with_one_reference_is_an_unexplained_r2(self):
+        f = Files(self.dir.name)
+        f.row(("1", "A", "7"), levels(bid=(1_000_000, 100)), p=levels(bid=(1_000_000, 99)))
+        s = self.run_symbol(f)
+        self.assertEqual(s["r2_unexplained"], {"martinobdl": 0, "meatpy": 1})
+        self.assertEqual(s["status"], "not met")
+
+    def test_a_row_that_agrees_with_neither_is_r1(self):
+        f = Files(self.dir.name)
+        other = levels(bid=(1_000_000, 99))
+        f.row(("1", "A", "7"), levels(bid=(1_000_000, 100)), m=other, p=other)
+        s = self.run_symbol(f)
+        self.assertEqual((s["r1"], s["status"]), (1, "not met"))
+
+    def test_a_missing_level_is_not_a_zero(self):
+        f = Files(self.dir.name)
+        f.row(("1", "A", "7"), levels(bid=(1_000_000, 100)),
+              m=levels(bid=(1_000_000, 100), ask=(0, 0)))
+        s = self.run_symbol(f)
+        self.assertEqual(s["r2_unexplained"]["martinobdl"], 1)
+
+    def test_alignment_stops_at_the_first_different_key(self):
+        f = Files(self.dir.name)
+        f.row(("1", "A", "7"), levels(bid=(1_000_000, 100)))
+        f.row(("2", "D", "7"), EMPTY)
+        f.p[1][2] = "8"
+        s = self.run_symbol(f)
+        self.assertEqual(s["alignment_mismatch"], {"row": 2, "references": ["meatpy"]})
+        self.assertEqual((s["rows"], s["status"]), (1, "not met"))
+
+    def test_martinobdl_p_rows_are_dropped(self):
+        f = Files(self.dir.name)
+        f.row(("1", "A", "7"), levels(bid=(1_000_000, 100)))
+        f.m.insert(1, (["2", "P", "0"], levels(bid=(1_000_000, 100))))
+        f.row(("3", "E", "7"), levels(bid=(1_000_000, 60)))
+        s = self.run_symbol(f)
+        self.assertEqual((s["rows"], s["agree"]), (2, 2))
+
+    def test_k3_needs_both_references_crossed_on_the_previous_row(self):
+        f = Files(self.dir.name)
+        crossed = levels(bid=(1_000_000, 100), ask=(990_000, 100))
+        f.row(("1", "A", "1"), levels(bid=(1_000_000, 100)))
+        f.row(("2", "A", "2"), crossed)
+        f.row(("3", "E", "1"), crossed, flag="1")
+        s = self.run_symbol(f)
+        self.assertEqual((s["k3_candidates"], s["k3"]), (1, 1))
+        self.assertEqual(compare.classify_r_a(check_json(crossed=1), [s])["k4"], 0)
+
+    def test_k3_fails_when_one_reference_is_not_crossed(self):
+        f = Files(self.dir.name)
+        crossed = levels(bid=(1_000_000, 100), ask=(990_000, 100))
+        f.row(("1", "A", "1"), levels(bid=(1_000_000, 100)))
+        f.row(("2", "A", "2"), crossed, p=levels(bid=(1_000_000, 100)))
+        f.row(("3", "E", "1"), crossed, flag="1")
+        s = self.run_symbol(f)
+        self.assertEqual(s["k3"], 0)
+        ra = compare.classify_r_a(check_json(crossed=1), [s])
+        self.assertEqual((ra["k3"], ra["k4"], ra["status"]), (0, 1, "not met"))
+
+    def test_crossed_failures_outside_r_b_are_k4(self):
+        ra = compare.classify_r_a(check_json(crossed=2, symbol="OTHER"), [])
+        self.assertEqual((ra["k4"], ra["status"]), (2, "not met"))
+
+    def test_r_b_status_combines_symbols(self):
+        self.assertEqual(compare.r_b_status([{"status": "met"}, {"status": "not run"}]), "not run")
+        self.assertEqual(compare.r_b_status([{"status": "not run"}, {"status": "not met"}]),
+                         "not met")
+
+
+class MeatpyDump(unittest.TestCase):
+    def test_the_final_file_fingerprint_matches_the_guard(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, "include", "itchbook", "guard.hpp")) as f:
+            m = re.search(r"kFinalFile\{([0-9']+), (std::nullopt|\"([0-9a-f]{64})\")\}", f.read())
+        self.assertIsNotNone(m)
+        self.assertEqual(int(m.group(1).replace("'", "")), meatpy_dump.FINAL_SIZE)
+        self.assertEqual(m.group(3), meatpy_dump.FINAL_FIRST_MIB_SHA256)
+
+    def test_the_guard_recognises_the_final_file_by_size_or_first_mib(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "x.gz")
+            with open(path, "wb") as f:
+                f.write(b"\x1f\x8b" + bytes(100))
+            self.assertFalse(meatpy_dump.is_final_file(path))
+            saved = meatpy_dump.FINAL_SIZE, meatpy_dump.FINAL_FIRST_MIB_SHA256
+            try:
+                meatpy_dump.FINAL_SIZE = 102
+                self.assertTrue(meatpy_dump.is_final_file(path))
+                meatpy_dump.FINAL_SIZE = 1
+                meatpy_dump.FINAL_FIRST_MIB_SHA256 = meatpy_dump.sha256_file(path)
+                self.assertTrue(meatpy_dump.is_final_file(path))
+                old_state = meatpy_dump.build_state
+                meatpy_dump.build_state = lambda: ("abc", False, True)
+                with self.assertRaises(meatpy_dump.GuardRefusal):
+                    meatpy_dump.enforce_guard(path)
+                meatpy_dump.build_state = lambda: ("abc", True, False)
+                with self.assertRaises(meatpy_dump.GuardRefusal):
+                    meatpy_dump.enforce_guard(path)
+                meatpy_dump.build_state = lambda: ("abc", True, True)
+                self.assertTrue(meatpy_dump.enforce_guard(path))
+                meatpy_dump.build_state = old_state
+            finally:
+                meatpy_dump.FINAL_SIZE, meatpy_dump.FINAL_FIRST_MIB_SHA256 = saved
+
+
+if __name__ == "__main__":
+    unittest.main()

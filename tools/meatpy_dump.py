@@ -1,0 +1,263 @@
+#!/usr/bin/env python3
+"""Writes MeatPy 0.5.0's book after each book message of chosen symbols (PROTOCOL.md 5.1 to 5.4).
+
+Usage: meatpy_dump.py FILE.gz --symbols S1,S2 --out DIR
+
+Pass 1: MeatPy's ITCH50MessageReader reads the .gz and ITCH50Writer keeps the messages of the
+symbols in DIR/intermediate.itch. Pass 2: one ITCH50MarketProcessor per symbol runs over that
+file. Per symbol it writes DIR/SYMBOL.csv in the row format of `itchbook dump` without the
+a2_crossed column, DIR/SYMBOL.exceptions.jsonl, and a line of DIR/meatpy-runs.jsonl with the row
+count, the exceptions by class and the wall time. The intermediate file, the rows and the
+exceptions are row-level data and are deleted after the comparison (DATA.md).
+
+The guard of PROTOCOL.md 1.4 and the run log of 1.5 apply as in `itchbook`.
+"""
+
+import argparse
+import datetime
+import gzip
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import time
+
+# The final file's fingerprint; tools/test_tools.py checks it against include/itchbook/guard.hpp.
+FINAL_SIZE = 3_524_013_057
+FINAL_FIRST_MIB_SHA256 = None
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+RUN_LOG = os.path.join(REPO, "bench-results", "final", "runs.jsonl")
+DEPTH = 5
+BOOK_TYPES = frozenset(b"AFECXDU")
+
+
+class GuardRefusal(Exception):
+    pass
+
+
+def is_final_file(path):
+    """Either the size or the first MiB's hash is enough (PROTOCOL.md 1.4)."""
+    if os.path.getsize(path) == FINAL_SIZE:
+        return True
+    if FINAL_FIRST_MIB_SHA256 is None:
+        return False
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read(1 << 20)).hexdigest() == FINAL_FIRST_MIB_SHA256
+
+
+def git(*args):
+    return subprocess.run(["git", "-C", REPO, *args], capture_output=True, text=True, check=False)
+
+
+def build_state():
+    """(commit, contains the tag protocol-freeze, clean tree); no git metadata lacks the tag."""
+    try:
+        head = git("rev-parse", "HEAD")
+        if head.returncode != 0:
+            return "unknown", False, False
+        frozen = git("merge-base", "--is-ancestor", "protocol-freeze", "HEAD").returncode == 0
+        status = git("status", "--porcelain")
+        return head.stdout.strip(), frozen, status.returncode == 0 and status.stdout == ""
+    except OSError:
+        return "unknown", False, False
+
+
+def enforce_guard(path):
+    """Returns whether path is the final file; refuses it unless the tree is tagged and clean."""
+    if not is_final_file(path):
+        return False
+    commit, frozen, clean = build_state()
+    if not (frozen and clean):
+        raise GuardRefusal(
+            f"{path} is the final file; this tree (commit {commit}, "
+            f"{'clean' if clean else 'dirty'}, {'contains' if frozen else 'lacks'} the tag "
+            "protocol-freeze) may not read it (PROTOCOL.md 1.4)")
+    return True
+
+
+def utc_now():
+    return datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+class RunLog:
+    """Start and end lines of PROTOCOL.md 1.5, in the format `itchbook` writes."""
+
+    def __init__(self, command):
+        self.commit = build_state()[0]
+        self.start = utc_now()
+        self._append({"event": "start", "commit": self.commit, "start_utc": self.start,
+                      "command": command})
+
+    def finish(self, exit_status, outputs):
+        out = []
+        for p in outputs:
+            entry = {"path": p, "sha256": sha256_file(p) if os.path.exists(p) else None}
+            out.append(entry)
+        self._append({"event": "end", "commit": self.commit, "start_utc": self.start,
+                      "end_utc": utc_now(), "exit_status": exit_status, "outputs": out})
+
+    def _append(self, record):
+        os.makedirs(os.path.dirname(RUN_LOG), exist_ok=True)
+        with open(RUN_LOG, "a") as f:
+            f.write(json.dumps(record, separators=(",", ":")) + "\n")
+
+
+class CountingFile:
+    """Counts the decompressed bytes handed to MeatPy's reader."""
+
+    def __init__(self, f):
+        self.f = f
+        self.bytes = 0
+        self.eof = False
+
+    def read(self, n=-1):
+        data = self.f.read(n)
+        self.bytes += len(data)
+        self.eof = self.eof or not data or (n > 0 and len(data) < n)
+        return data
+
+
+def write_intermediate(path, symbols, intermediate):
+    """Pass 1. Returns whether the input ended with BinaryFILE's end frame (C4)."""
+    from meatpy.itch50 import ITCH50MessageReader, ITCH50Writer
+
+    consumed = 0
+    with gzip.open(path, "rb") as raw, ITCH50Writer(intermediate, symbols=symbols) as writer:
+        stream = CountingFile(raw)
+        try:
+            # The reader's own framing over the decompressed stream; counting needs the handle.
+            for message in ITCH50MessageReader()._read_messages(stream):
+                consumed += 2 + message.message_size
+                writer.process_message(message)
+        except ValueError:
+            # MeatPy raises on a payload of length zero (PROTOCOL.md 5.2): the end frame only if
+            # nothing follows it.
+            rest = stream.f.read(1)
+            if not (rest == b"" and stream.bytes == consumed + 2):
+                raise
+            return True
+    return False
+
+
+def levels_of(lob):
+    fields = []
+    bids = lob.bid_levels[:DEPTH] if lob is not None else []
+    asks = lob.ask_levels[:DEPTH] if lob is not None else []
+    for k in range(DEPTH):
+        for side in (bids, asks):
+            if k < len(side):
+                fields += [str(side[k].price), str(side[k].volume)]
+            else:
+                fields += ["", ""]
+    return fields
+
+
+def exception_record(e, position, row):
+    rec = {"position": position, "row": row, "class": type(e).__name__,
+           "message": str(e.args[1] if len(e.args) > 1 else e)[:300]}
+    if type(e).__name__ == "ExecutionPriorityExceptionList" and len(e.args) > 1:
+        # Each held error carries the timestamp and the order reference (meatpy/level.py).
+        rec["held"] = [[str(x.args[2]), x.args[3]] if len(x.args) > 3 else [str(x)]
+                       for x in e.args[1]]
+    return rec
+
+
+def process_symbol(symbol, intermediate, out_dir):
+    """Pass 2 for one symbol. Returns its line of meatpy-runs.jsonl."""
+    from meatpy.itch50 import ITCH50MarketProcessor, ITCH50MessageReader
+
+    start = time.monotonic()
+    padded = f"{symbol:<8}".encode("ascii")
+    # The date only offsets MeatPy's own timestamps; rows carry the messages' nanoseconds.
+    processor = ITCH50MarketProcessor(symbol, datetime.datetime(1970, 1, 1))
+    locate = None
+    rows = 0
+    counts = {}
+    header = ["timestamp", "type", "ref"]
+    for k in range(1, DEPTH + 1):
+        header += [f"{k}_bid_price", f"{k}_bid_shares", f"{k}_ask_price", f"{k}_ask_shares"]
+    with open(os.path.join(out_dir, symbol + ".csv"), "w") as rows_f, \
+            open(os.path.join(out_dir, symbol + ".exceptions.jsonl"), "w") as exc_f:
+        rows_f.write(",".join(header) + "\n")
+
+        def record(e, position, row):
+            counts[type(e).__name__] = counts.get(type(e).__name__, 0) + 1
+            exc_f.write(json.dumps(exception_record(e, position, row)) + "\n")
+
+        with ITCH50MessageReader(intermediate) as reader:
+            for position, message in enumerate(reader):
+                mtype = message.type
+                if mtype == b"R" and message.stock == padded:
+                    locate = message.stock_locate
+                try:
+                    processor.process_message(message)
+                except Exception as e:  # noqa: BLE001  MeatPy raises bare Exception too; recorded
+                    record(e, position, rows + 1 if mtype[0] in BOOK_TYPES else None)
+                if mtype[0] not in BOOK_TYPES or message.stock_locate != locate:
+                    continue
+                ref = message.new_ref if mtype == b"U" else message.order_ref
+                rows_f.write(",".join([str(message.timestamp), mtype.decode(), str(ref)]
+                                      + levels_of(processor.current_lob)) + "\n")
+                rows += 1
+        if processor.current_lob is not None:
+            try:
+                processor.current_lob.end_of_day()
+            except Exception as e:  # noqa: BLE001  as above
+                record(e, "end of day", None)
+    return {"symbol": symbol, "completed": locate is not None, "locate": locate, "rows": rows,
+            "exceptions": counts, "seconds": round(time.monotonic() - start, 3)}
+
+
+def run(path, symbols, out_dir):
+    os.makedirs(out_dir, exist_ok=True)
+    intermediate = os.path.join(out_dir, "intermediate.itch")
+    if os.path.exists(intermediate):
+        os.remove(intermediate)  # ITCH50Writer appends
+    start = time.monotonic()
+    end_frame = write_intermediate(path, symbols, intermediate)
+    pass1 = round(time.monotonic() - start, 3)
+    with open(os.path.join(out_dir, "meatpy-runs.jsonl"), "w") as runs:
+        runs.write(json.dumps({"pass": 1, "seconds": pass1, "end_frame": end_frame}) + "\n")
+        for symbol in symbols:
+            result = process_symbol(symbol, intermediate, out_dir)
+            runs.write(json.dumps(result) + "\n")
+            runs.flush()
+            print(json.dumps(result), flush=True)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("file")
+    ap.add_argument("--symbols", required=True)
+    ap.add_argument("--out", required=True)
+    args = ap.parse_args()
+    symbols = args.symbols.split(",")
+    try:
+        final = enforce_guard(args.file)
+    except GuardRefusal as e:
+        print(f"meatpy_dump: {e}", file=sys.stderr)
+        return 3
+    log = RunLog(["tools/meatpy_dump.py", *sys.argv[1:]]) if final else None
+    outputs = [os.path.join(args.out, "meatpy-runs.jsonl")]
+    outputs += [os.path.join(args.out, s + ".csv") for s in symbols]
+    status = 3
+    try:
+        run(args.file, symbols, args.out)
+        status = 0
+    finally:
+        if log:
+            log.finish(status, outputs)
+    return status
+
+
+if __name__ == "__main__":
+    sys.exit(main())

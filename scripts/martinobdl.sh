@@ -1,0 +1,73 @@
+#!/bin/bash
+# Runs martinobdl/ITCH once per symbol on the decompressed copy written by `itchbook inflate`
+# (PROTOCOL.md 5.1): `BookConstructor RAW DIR/ DIR/ 5 SYMBOL`. Its wrapper script is not used.
+# Usage: scripts/martinobdl.sh BOOKCONSTRUCTOR SOURCE.gz RAW DIR SYMBOL...
+# SOURCE.gz is the file RAW was inflated from. Each run's exit status and wall time go to
+# DIR/martinobdl-runs.jsonl, its console output to DIR/SYMBOL.log. If SOURCE.gz is the final file
+# (by its size or the first-MiB hash in include/itchbook/guard.hpp), the tree must contain the tag
+# protocol-freeze and be clean, and the runs are logged in bench-results/final/runs.jsonl
+# (PROTOCOL.md 1.4 and 1.5).
+set -euo pipefail
+
+[ $# -ge 5 ] || { echo "usage: $0 BOOKCONSTRUCTOR SOURCE.gz RAW DIR SYMBOL..." >&2; exit 2; }
+ARGS=("$@")
+BIN=$1; SRC=$2; RAW=$3; DIR=${4%/}; shift 4
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+LOG=$REPO/bench-results/final/runs.jsonl
+
+fingerprint=$(grep -o "kFinalFile{[^}]*}" "$REPO/include/itchbook/guard.hpp")
+final_size=$(echo "$fingerprint" | sed -E "s/kFinalFile\{([0-9']+),.*/\1/; s/'//g")
+final_hash=$(echo "$fingerprint" | grep -oE '[0-9a-f]{64}' || true)
+final=0
+if [ "$(stat -c %s "$SRC")" = "$final_size" ]; then
+  final=1
+elif [ -n "$final_hash" ] && [ "$(head -c 1048576 "$SRC" | sha256sum | cut -d' ' -f1)" = "$final_hash" ]; then
+  final=1
+fi
+
+json_string() { local s=${1//\\/\\\\}; printf '"%s"' "${s//\"/\\\"}"; }
+utc() { date -u +%FT%TZ; }
+
+if [ $final = 1 ]; then
+  commit=$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo unknown)
+  if ! git -C "$REPO" merge-base --is-ancestor protocol-freeze HEAD 2>/dev/null ||
+    [ -n "$(git -C "$REPO" status --porcelain 2>/dev/null || echo dirty)" ]; then
+    echo "martinobdl.sh: $SRC is the final file; this tree (commit $commit) lacks the tag" \
+      "protocol-freeze or is dirty (PROTOCOL.md 1.4)" >&2
+    exit 3
+  fi
+  start=$(utc)
+  cmd=$(json_string scripts/martinobdl.sh)
+  for a in "${ARGS[@]}"; do cmd+=,$(json_string "$a"); done
+  mkdir -p "$(dirname "$LOG")"
+  printf '{"event":"start","commit":"%s","start_utc":"%s","command":[%s]}\n' \
+    "$commit" "$start" "$cmd" >> "$LOG"
+fi
+
+mkdir -p "$DIR"
+status=0
+outputs=("$DIR/martinobdl-runs.jsonl")
+: > "$DIR/martinobdl-runs.jsonl"
+for sym in "$@"; do
+  t0=$(date +%s.%N)
+  rc=0
+  "$BIN" "$RAW" "$DIR/" "$DIR/" 5 "$sym" > "$DIR/$sym.log" 2>&1 || rc=$?
+  t1=$(date +%s.%N)
+  [ $rc = 0 ] || status=1
+  printf '{"symbol":%s,"exit_status":%d,"seconds":%s}\n' "$(json_string "$sym")" "$rc" \
+    "$(echo "$t0 $t1" | awk '{printf "%.3f", $2 - $1}')" >> "$DIR/martinobdl-runs.jsonl"
+  name=$(basename "$RAW")
+  outputs+=("$DIR/${name}_${sym}_book_5.csv" "$DIR/${name}_${sym}_message.csv")
+done
+
+if [ $final = 1 ]; then
+  outs=""
+  for o in "${outputs[@]}"; do
+    h=null
+    [ -f "$o" ] && h=\"$(sha256sum "$o" | cut -d' ' -f1)\"
+    outs+="${outs:+,}{\"path\":$(json_string "$o"),\"sha256\":$h}"
+  done
+  printf '{"event":"end","commit":"%s","start_utc":"%s","end_utc":"%s","exit_status":%d,"outputs":[%s]}\n' \
+    "$commit" "$start" "$(utc)" "$status" "$outs" >> "$LOG"
+fi
+exit $status

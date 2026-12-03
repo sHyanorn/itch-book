@@ -41,6 +41,8 @@ jobs:
         run: pipx run --spec clang-format==23.1.5 clang-format --dry-run --Werror $(git ls-files '*.cpp' '*.hpp')
       - name: ruff
         run: pipx run --spec ruff==0.17.6 ruff check .
+      - name: tests of tools/
+        run: python3 -m unittest discover -s tools
       - name: no floating point types in C++ (D004)
         run: |
           rc=0
