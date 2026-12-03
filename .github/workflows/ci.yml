@@ -1,0 +1,38 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
+        preset: [debug-asan, portable]
+    env:
+      CC: ${{ matrix.compiler == 'gcc' && 'gcc-13' || 'clang-18' }}
+      CXX: ${{ matrix.compiler == 'gcc' && 'g++-13' || 'clang++-18' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Warnings fail the build only with GCC, the compiler every commit is checked with locally.
+      - run: cmake --preset ${{ matrix.preset }} -DITCHBOOK_WERROR=${{ matrix.compiler == 'gcc' && 'ON' || 'OFF' }}
+      - run: cmake --build --preset ${{ matrix.preset }}
+      - run: ctest --preset ${{ matrix.preset }}
+
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: clang-format
+        run: pipx run --spec clang-format==23.1.5 clang-format --dry-run --Werror $(git ls-files '*.cpp' '*.hpp')
+      - name: ruff
+        run: pipx run --spec ruff==0.17.6 ruff check .
+      - name: no floating point in C++ (D004)
+        run: "! git grep -nwE 'float|double' -- '*.cpp' '*.hpp'"
