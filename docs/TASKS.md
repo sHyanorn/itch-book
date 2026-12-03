@@ -11,12 +11,12 @@ Check off each item when it is done. All tests pass at the end of every mileston
 - [x] Allocation-counting test fixture (D012)
 
 ## M1 Framing and decoding
-- [ ] Message type table and golden messages for all 22 types (SPEC.md section 4)
-- [ ] Streaming inflate through zlib's API on zlib-ng, with frames carried across blocks and across gzip members; tests at every split position, with several members and with a damaged trailer (D006)
-- [ ] Decoder with `memcpy` reads; the packed-struct variant behind a build option (D005)
-- [ ] `itchbook check`: counts by type and checks C1 to C6; `itchbook inflate`
-- [ ] The guard and the run log of PROTOCOL.md sections 1.4 and 1.5, with their tests
-- [ ] libFuzzer target over framer and decoder
+- [x] Message type table and golden messages for all 22 types (SPEC.md section 4)
+- [x] Streaming inflate through zlib's API on zlib-ng, with frames carried across blocks and across gzip members; tests at every split position, with several members and with a damaged trailer (D006)
+- [x] Decoder with `memcpy` reads; the packed-struct variant behind a build option (D005)
+- [x] `itchbook check`: counts by type and checks C1 to C6; `itchbook inflate`
+- [x] The guard and the run log of PROTOCOL.md sections 1.4 and 1.5, with their tests
+- [x] libFuzzer target over framer and decoder
 - [ ] `scripts/fetch.sh`; fetch the development file and its checksum into `ITCH_DATA`; C1 to C6 and counts on it; fill in DATA.md
 
 ## M2 Book
