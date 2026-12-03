@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "itchbook/completeness.hpp"
+#include "itchbook/handler.hpp"
 
 namespace itchbook {
 
@@ -29,8 +30,29 @@ struct Ranking {
 };
 Ranking rank_symbols(const std::vector<std::uint64_t>& book_messages);
 
+enum class LevelKind { kMap, kSorted, kArray };
+const char* to_string(LevelKind k) noexcept;
+
+struct CheckOptions {
+  HandlerConfig handler;
+  LevelKind levels = LevelKind::kSorted;
+};
+
+// What the book reports for R-a (PROTOCOL.md 4.5), copied out of the handler.
+struct BookResult {
+  LevelKind levels = LevelKind::kSorted;
+  std::array<std::array<std::uint64_t, 4>, 22> a1{};
+  std::vector<SymbolRa> ra;
+  std::array<std::array<std::uint64_t, 2>, 2> c_counts{};
+  std::uint64_t a3_head = 0;
+  std::uint64_t peak_live = 0;
+  std::uint64_t live_at_end = 0;
+  std::vector<EventDigest> digests;
+};
+
 struct CheckResult {
   Completeness completeness;
+  BookResult book;
   std::uint64_t input_bytes = 0;
   std::uint64_t stream_bytes = 0;
   std::uint64_t gzip_members = 0;
@@ -40,7 +62,7 @@ struct CheckResult {
   bool completed() const noexcept { return stop_reason.empty(); }
 };
 
-CheckResult run_check(const std::string& path);
+CheckResult run_check(const std::string& path, const CheckOptions& options);
 std::string check_report(const CheckResult& r, const std::string& path);
 
 }  // namespace itchbook

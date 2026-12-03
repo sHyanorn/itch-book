@@ -5,6 +5,7 @@
 
 #include "itchbook/build_info.hpp"
 #include "itchbook/guard.hpp"
+#include "itchbook/handler.hpp"
 
 namespace itchbook {
 
@@ -13,6 +14,7 @@ struct AppContext {
   BuildInfo build;
   FileFingerprint final_file;
   std::string run_log;  // bench-results/final/runs.jsonl of the source tree
+  HandlerConfig handler{};
 };
 
 AppContext default_context();

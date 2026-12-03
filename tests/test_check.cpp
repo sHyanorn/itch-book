@@ -8,9 +8,13 @@ namespace {
 using namespace itchbook;
 using namespace itchbook::test;
 
+// Small capacities: the correctness run's 512 MiB pool and index are not needed here.
+const CheckOptions kOptions{HandlerConfig{1 << 16, 1 << 17, 16 << 20, 256, 'Q', true},
+                            LevelKind::kSorted};
+
 CheckResult check_bytes(const Bytes& plain, std::size_t members = 1) {
   TempFile f(gzip(plain, members));
-  return run_check(f.path());
+  return run_check(f.path(), kOptions);
 }
 
 Stream body() {
@@ -135,7 +139,7 @@ TEST(Check, C2FailsOnAStreamEndingInsideAFrame) {
 
 TEST(Check, C2FailsOnAnEmptyFile) {
   TempFile f(Bytes{});
-  const CheckResult r = run_check(f.path());
+  const CheckResult r = run_check(f.path(), kOptions);
   EXPECT_EQ(r.c2, Status::kNotMet);
   EXPECT_EQ(r.overall(), Status::kNotMet);
   EXPECT_EQ(check_report(r, "x").find("ranking"), std::string::npos);
@@ -148,7 +152,7 @@ TEST(Check, C1IsCheckedOnTheBytesBeforeADamagedTrailer) {
   Bytes gz = gzip(s.bytes);
   gz[gz.size() - 6] ^= 0xFF;
   TempFile f(gz);
-  const CheckResult r = run_check(f.path());
+  const CheckResult r = run_check(f.path(), kOptions);
   EXPECT_EQ(r.c1, Status::kNotMet);
   EXPECT_EQ(r.c2, Status::kNotRun);
 }
@@ -157,7 +161,7 @@ TEST(Check, C2FailsOnADamagedMember) {
   Bytes gz = gzip(Stream::session(body()).bytes, 2);
   gz[gz.size() - 6] ^= 0xFF;  // the last member's CRC-32
   TempFile f(gz);
-  const CheckResult r = run_check(f.path());
+  const CheckResult r = run_check(f.path(), kOptions);
   EXPECT_EQ(r.c2, Status::kNotMet);
   EXPECT_FALSE(r.completed());
 }

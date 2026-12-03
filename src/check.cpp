@@ -1,6 +1,7 @@
 #include "itchbook/check.hpp"
 
 #include <algorithm>
+#include <memory>
 #include <numeric>
 
 #include "itchbook/frame_reader.hpp"
@@ -54,13 +55,29 @@ Status CheckResult::overall() const noexcept {
   return Status::kNotRun;
 }
 
-CheckResult run_check(const std::string& path) {
-  CheckResult r;
+const char* to_string(LevelKind k) noexcept {
+  switch (k) {
+    case LevelKind::kMap:
+      return "map";
+    case LevelKind::kSorted:
+      return "sorted";
+    case LevelKind::kArray:
+      return "array";
+  }
+  return "sorted";
+}
+
+namespace {
+
+template <template <class> class L>
+void read_file(CheckResult& r, const std::string& path, const HandlerConfig& config) {
+  auto handler = std::make_unique<Handler<L>>(config);
   GzipReader gz(path);
   FrameReader<GzipReader> frames(gz);
   try {
     while (frames.next_block([&](std::uint64_t off, const std::uint8_t* p, std::size_t len) {
-      r.completeness.on_frame(off, p, len);
+      r.completeness.on_frame(off, p, len);  // checks the length first (C1)
+      if (len > 0) handler->on_payload(off, p, len);
     })) {
     }
     if (gz.members() == 0) throw GzipError("no gzip member in the input");
@@ -77,10 +94,43 @@ CheckResult run_check(const std::string& path) {
   } catch (const TruncatedStream& e) {
     r.c2 = Status::kNotMet;
     r.stop_reason = e.what();
+  } catch (const DataError& e) {
+    r.stop_reason = e.what();
+  } catch (const CapacityError& e) {
+    r.stop_reason = e.what();
+  } catch (const InvariantError& e) {
+    r.stop_reason = std::string("invariant broken: ") + e.what();
   }
   r.input_bytes = gz.compressed_bytes();
   r.stream_bytes = frames.stream_bytes();
   r.gzip_members = gz.members();
+  BookResult& b = r.book;
+  b.a1 = handler->a1;
+  b.ra = handler->ra;
+  b.c_counts = handler->c_counts;
+  b.a3_head = handler->a3_head;
+  b.peak_live = handler->pool().peak();
+  b.live_at_end = handler->pool().live();
+  b.digests.assign(handler->digests.begin(),
+                   handler->digests.begin() + static_cast<std::ptrdiff_t>(handler->digest_count));
+}
+
+}  // namespace
+
+CheckResult run_check(const std::string& path, const CheckOptions& options) {
+  CheckResult r;
+  r.book.levels = options.levels;
+  switch (options.levels) {
+    case LevelKind::kMap:
+      read_file<MapLevels>(r, path, options.handler);
+      break;
+    case LevelKind::kSorted:
+      read_file<SortedLevels>(r, path, options.handler);
+      break;
+    case LevelKind::kArray:
+      read_file<ArrayLevels>(r, path, options.handler);
+      break;
+  }
   return r;
 }
 
@@ -93,6 +143,78 @@ std::string trimmed(const Symbol& s) {
 }
 
 std::string type_name(char t) { return std::string(1, t); }
+
+// R-a (PROTOCOL.md 4.5). The crossed-or-locked failures become K3 or K4 once R-b has run, so this
+// report gives no R-a status beyond "not run".
+void write_book(Json& j, const CheckResult& r) {
+  const BookResult& b = r.book;
+  const Completeness& c = r.completeness;
+  j.begin_object("r_a").value("levels", to_string(b.levels));
+  if (!r.completed() || r.overall() != Status::kMet) j.value("status", to_string(Status::kNotRun));
+  static constexpr const char* kKinds[] = {"unknown_reference", "other_locate", "too_many_shares",
+                                           "reference_already_live"};
+  std::uint64_t a1_total = 0;
+  j.begin_object("a1_failures");
+  for (std::size_t t = 0; t < kMessageTypes.size(); ++t) {
+    const auto& kinds = b.a1[t];
+    if (std::accumulate(kinds.begin(), kinds.end(), std::uint64_t{0}) == 0) continue;
+    j.begin_object(type_name(kMessageTypes[t]));
+    for (std::size_t k = 0; k < kinds.size(); ++k) {
+      if (kinds[k] > 0) j.value(kKinds[k], kinds[k]);
+      a1_total += kinds[k];
+    }
+    j.end_object();
+  }
+  j.end_object().value("a1_failures_total", a1_total);
+  SymbolRa sum;
+  for (const SymbolRa& s : b.ra) {
+    sum.executed += s.executed;
+    sum.a2_pass += s.a2_pass;
+    sum.k1 += s.k1;
+    sum.k2 += s.k2;
+    sum.crossed += s.crossed;
+    sum.k4 += s.k4;
+  }
+  const auto write_ra = [&j](const SymbolRa& s) {
+    j.value("executed_passing_a1", s.executed).value("a2_pass", s.a2_pass);
+    j.value("k1", s.k1).value("k2", s.k2).value("crossed_or_locked_pending_r_b", s.crossed);
+    j.value("k4_if_not_k3", s.k4);
+  };
+  j.begin_object("e_messages");
+  write_ra(sum);
+  j.end_object();
+  j.value("a3_head_of_queue", b.a3_head).value("a3_of_a2_pass", sum.a2_pass);
+  j.begin_object("c_messages_passing_a1");
+  j.value("printable_at_best", b.c_counts[1][1]).value("printable_not_at_best", b.c_counts[1][0]);
+  j.value("non_printable_at_best", b.c_counts[0][1]);
+  j.value("non_printable_not_at_best", b.c_counts[0][0]);
+  j.end_object();
+  j.begin_object("trade_messages");
+  for (const char t : {'P', 'Q', 'B'})
+    j.value(type_name(t), c.by_type[kTypeIndex[static_cast<unsigned char>(t)]]);
+  j.end_object();
+  j.value("peak_live_orders", b.peak_live).value("live_orders_after_last_message", b.live_at_end);
+  j.begin_array("by_symbol");
+  for (std::size_t l = 0; l < b.ra.size(); ++l) {
+    const SymbolRa& s = b.ra[l];
+    if (s.executed == 0) continue;
+    j.begin_object().value("locate", std::uint64_t{l});
+    if (c.announced[l]) j.value("symbol", trimmed(c.symbols[l]));
+    write_ra(s);
+    j.end_object();
+  }
+  j.end_array();
+  j.begin_array("digests");
+  constexpr char kHex[] = "0123456789abcdef";
+  for (const EventDigest& d : b.digests) {
+    std::string hex(16, '0');
+    for (int i = 0; i < 16; ++i)
+      hex[static_cast<std::size_t>(15 - i)] = kHex[(d.digest >> (4 * i)) & 0xF];
+    j.begin_object().value("event", std::string(1, d.event)).value("digest", hex).end_object();
+  }
+  j.end_array();
+  j.end_object();
+}
 
 }  // namespace
 
@@ -161,6 +283,7 @@ std::string check_report(const CheckResult& r, const std::string& path) {
   }
   j.end_array();
 
+  write_book(j, r);
   if (!done) return j.end_object().str();  // no ranking from part of a file
   const Ranking ranking = rank_symbols(c.book_messages);
   j.begin_object("ranking").value("n", ranking.n).begin_array("compared");

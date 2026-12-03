@@ -3,6 +3,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <memory>
 #include <optional>
 
@@ -21,14 +22,32 @@ struct Args {
   std::string command;
   std::string file;
   std::optional<std::string> out;
+  std::optional<char> market;  // the file's market code in Operational Halt messages
+  LevelKind levels = LevelKind::kSorted;
 };
 
 std::optional<Args> parse(const std::vector<std::string>& args) {
   if (args.size() < 2) return std::nullopt;
-  Args a{args[0], args[1], std::nullopt};
+  Args a;
+  a.command = args[0];
+  a.file = args[1];
   for (std::size_t i = 2; i < args.size(); ++i) {
-    if (args[i] == "--out" && i + 1 < args.size()) {
+    const bool has_value = i + 1 < args.size();
+    if (args[i] == "--out" && has_value) {
       a.out = args[++i];
+    } else if (args[i] == "--market" && has_value && (args[i + 1] == "Q" || args[i + 1] == "B")) {
+      a.market = args[++i][0];
+    } else if (args[i] == "--levels" && has_value) {
+      const std::string& v = args[++i];
+      if (v == "map") {
+        a.levels = LevelKind::kMap;
+      } else if (v == "sorted") {
+        a.levels = LevelKind::kSorted;
+      } else if (v == "array") {
+        a.levels = LevelKind::kArray;
+      } else {
+        return std::nullopt;
+      }
     } else {
       return std::nullopt;
     }
@@ -53,8 +72,25 @@ void write_all(std::FILE* f, const void* data, std::size_t size, const std::stri
   if (std::fwrite(data, 1, size, f) != size) throw std::runtime_error("cannot write " + what);
 }
 
-int check(const Args& a) {
-  const CheckResult r = run_check(a.file);
+// The market code of Operational Halt messages that concern this file: Q for Nasdaq, B for BX.
+std::optional<char> market_of(const Args& a) {
+  if (a.market) return a.market;
+  const std::string name = std::filesystem::path(a.file).filename().string();
+  if (name.find("BX_ITCH") != std::string::npos) return 'B';
+  if (name.find("NASDAQ_ITCH") != std::string::npos) return 'Q';
+  return std::nullopt;
+}
+
+int check(const Args& a, const AppContext& ctx) {
+  CheckOptions options{ctx.handler, a.levels};
+  const auto market = market_of(a);
+  if (!market) {
+    std::fputs("itchbook: cannot tell the market from the file name; give --market Q or B\n",
+               stderr);
+    return 2;
+  }
+  options.handler.market = *market;
+  const CheckResult r = run_check(a.file, options);
   const std::string report = check_report(r, a.file) + "\n";
   if (a.out) {
     File f = open_out(*a.out);
@@ -85,7 +121,7 @@ int inflate(const Args& a) {
 
 }  // namespace
 
-AppContext default_context() { return {kBuildInfo, kFinalFile, ITCHBOOK_RUN_LOG}; }
+AppContext default_context() { return {kBuildInfo, kFinalFile, ITCHBOOK_RUN_LOG, HandlerConfig{}}; }
 
 int run_app(const std::vector<std::string>& args, const AppContext& ctx) {
   const auto a = parse(args);
@@ -108,7 +144,7 @@ int run_app(const std::vector<std::string>& args, const AppContext& ctx) {
     }
     int status = 3;
     try {
-      status = a->command == "check" ? check(*a) : inflate(*a);
+      status = a->command == "check" ? check(*a, ctx) : inflate(*a);
     } catch (...) {
       if (log)
         log->finish(status,

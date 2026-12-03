@@ -18,6 +18,7 @@ using namespace itchbook::test;
 constexpr BuildInfo kTagged{"abc123", true, true};
 constexpr BuildInfo kUntagged{"abc123", true, false};
 constexpr BuildInfo kDirty{"abc123", false, true};
+const HandlerConfig kSmall{1 << 18, 1 << 19, 16 << 20, 256, 'Q', true};
 
 // A gzip file larger than 1 MiB, so the first-MiB hash covers part of it.
 Bytes big_session() {
@@ -28,7 +29,7 @@ Bytes big_session() {
     x ^= x >> 7;
     x ^= x << 17;
     b.add(1, x, 'B', static_cast<std::uint32_t>(x >> 40),
-          static_cast<std::uint32_t>(x % 2'000'000'000));
+          10'000 + 100 * static_cast<std::uint32_t>(x % 1000));  // 1,000 price levels
   }
   Bytes gz = gzip(Stream::session(b).bytes, 1);
   EXPECT_GT(gz.size(), std::size_t{1} << 20);
@@ -77,9 +78,9 @@ TEST(Guard, CommandsRefuseBeforeWritingAnything) {
   TempFile f(big_session());
   const std::string dir = f.path() + ".d";
   std::filesystem::create_directories(dir);
-  const AppContext ctx{kUntagged, fingerprint_of(f.path()), dir + "/runs.jsonl"};
+  const AppContext ctx{kUntagged, fingerprint_of(f.path()), dir + "/runs.jsonl", kSmall};
   EXPECT_EQ(run_app({"inflate", f.path(), "--out", dir + "/raw"}, ctx), 3);
-  EXPECT_EQ(run_app({"check", f.path(), "--out", dir + "/check.json"}, ctx), 3);
+  EXPECT_EQ(run_app({"check", f.path(), "--out", dir + "/check.json", "--market", "Q"}, ctx), 3);
   EXPECT_FALSE(std::filesystem::exists(dir + "/raw"));
   EXPECT_FALSE(std::filesystem::exists(dir + "/check.json"));
   EXPECT_FALSE(std::filesystem::exists(dir + "/runs.jsonl"));
@@ -89,16 +90,16 @@ TEST(Guard, CommandsRefuseBeforeWritingAnything) {
 TEST(Guard, CheckOnTheFinalFileNeedsAnOutputFile) {
   TempFile f(big_session());
   const std::string dir = f.path() + ".d";
-  const AppContext ctx{kTagged, fingerprint_of(f.path()), dir + "/runs.jsonl"};
-  EXPECT_EQ(run_app({"check", f.path()}, ctx), 2);
+  const AppContext ctx{kTagged, fingerprint_of(f.path()), dir + "/runs.jsonl", kSmall};
+  EXPECT_EQ(run_app({"check", f.path(), "--market", "Q"}, ctx), 2);
   EXPECT_FALSE(std::filesystem::exists(ctx.run_log));
 }
 
 TEST(RunLog, ARunOnTheFinalFileWritesStartAndEndLines) {
   TempFile f(big_session());
   const std::string dir = f.path() + ".d";
-  const AppContext ctx{kTagged, fingerprint_of(f.path()), dir + "/final/runs.jsonl"};
-  ASSERT_EQ(run_app({"check", f.path(), "--out", dir + "/check.json"}, ctx), 0);
+  const AppContext ctx{kTagged, fingerprint_of(f.path()), dir + "/final/runs.jsonl", kSmall};
+  ASSERT_EQ(run_app({"check", f.path(), "--out", dir + "/check.json", "--market", "Q"}, ctx), 0);
   ASSERT_EQ(run_app({"inflate", f.path(), "--out", dir + "/raw"}, ctx), 0);
   const auto log = lines(ctx.run_log);
   ASSERT_EQ(log.size(), 4u);
@@ -117,7 +118,7 @@ TEST(RunLog, AnOutputThatCannotBeHashedStillGetsAnEndLine) {
   TempFile f(big_session());
   const std::string dir = f.path() + ".d";
   std::filesystem::create_directories(dir + "/out");
-  const AppContext ctx{kTagged, fingerprint_of(f.path()), dir + "/runs.jsonl"};
+  const AppContext ctx{kTagged, fingerprint_of(f.path()), dir + "/runs.jsonl", kSmall};
   EXPECT_EQ(run_app({"inflate", f.path(), "--out", dir + "/out"}, ctx), 3);  // out is a directory
   const auto log = lines(ctx.run_log);
   ASSERT_EQ(log.size(), 2u);
@@ -130,8 +131,8 @@ TEST(RunLog, OtherFilesAreNotLogged) {
   TempFile final_file(big_session());
   TempFile other(gzip(Stream::session(Stream{}).bytes));
   const std::string dir = other.path() + ".d";
-  const AppContext ctx{kUntagged, fingerprint_of(final_file.path()), dir + "/runs.jsonl"};
-  ASSERT_EQ(run_app({"check", other.path(), "--out", dir + ".json"}, ctx), 0);
+  const AppContext ctx{kUntagged, fingerprint_of(final_file.path()), dir + "/runs.jsonl", kSmall};
+  ASSERT_EQ(run_app({"check", other.path(), "--out", dir + ".json", "--market", "Q"}, ctx), 0);
   EXPECT_FALSE(std::filesystem::exists(ctx.run_log));
   std::filesystem::remove(dir + ".json");
 }
@@ -140,7 +141,7 @@ TEST(Inflate, WritesTheDecompressedStream) {
   const Bytes plain = Stream::session(Stream{}).bytes;
   TempFile f(gzip(plain, 2));
   const std::string out = f.path() + ".raw";
-  const AppContext ctx{kUntagged, {1, std::nullopt}, out + ".log"};
+  const AppContext ctx{kUntagged, {1, std::nullopt}, out + ".log", kSmall};
   ASSERT_EQ(run_app({"inflate", f.path(), "--out", out}, ctx), 0);
   std::ifstream in(out, std::ios::binary);
   const Bytes got((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -149,12 +150,12 @@ TEST(Inflate, WritesTheDecompressedStream) {
 }
 
 TEST(App, RejectsBadUsage) {
-  const AppContext ctx{kUntagged, {1, std::nullopt}, "unused"};
+  const AppContext ctx{kUntagged, {1, std::nullopt}, "unused", kSmall};
   EXPECT_EQ(run_app({}, ctx), 2);
   EXPECT_EQ(run_app({"check"}, ctx), 2);
   EXPECT_EQ(run_app({"inflate", "x.gz"}, ctx), 2);
   EXPECT_EQ(run_app({"frobnicate", "x.gz"}, ctx), 2);
-  EXPECT_EQ(run_app({"check", "x.gz", "--bogus"}, ctx), 2);
+  EXPECT_EQ(run_app({"check", "x.gz", "--bogus", "--market", "Q"}, ctx), 2);
 }
 
 }  // namespace
