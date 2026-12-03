@@ -21,7 +21,7 @@ The frozen set is:
 
 - this document, all sections;
 - SPEC.md section 4 (message types and lengths, used by C1) and section 7 (book rules, which define a live order);
-- the code that produces the checks: the tagged tree's `src/`, `include/`, `tools/`, `scripts/` and CMake files, including `itchbook check`, `itchbook dump`, `tools/meatpy_dump.py`, `tools/compare.py` and the pinned versions of the reference implementations;
+- the code that produces the checks and the benchmarks: the tagged tree's `src/`, `include/`, `tools/`, `scripts/` and CMake files (`CMakeLists.txt`, `CMakePresets.json`, `cmake/`), including `itchbook check`, `itchbook dump`, `itchbook bench`, `tools/meatpy_dump.py`, `tools/compare.py`, `tools/bench_summary.py` and the pinned versions of the reference implementations;
 - the choices made on the development file, written into section 6.8.
 
 ### 1.3 How it is frozen
@@ -36,7 +36,7 @@ The frozen set is:
 
 ### 1.5 The run log
 
-Every run of `itchbook`, `tools/meatpy_dump.py` or martinobdl/ITCH on the final file, or on its decompressed copy, after the freeze appends to `bench-results/final/runs.jsonl`: the commit, the UTC start time, the command line, and at the end the UTC end time, the SHA-256 of every output file and the exit status. `itchbook` and `tools/meatpy_dump.py` write the start line before they decompress or decode the input, so a run that never ends leaves a start line without an end. A script wraps each martinobdl/ITCH run the same way. The log is committed after each run, and every run in it is published (section 7).
+Every run of `itchbook`, `tools/meatpy_dump.py` or martinobdl/ITCH on the final file, or on its decompressed copy, after the freeze appends to `bench-results/final/runs.jsonl`: the commit, the UTC start time, the command line, and at the end the UTC end time, the SHA-256 of every output file and the exit status. `itchbook` and `tools/meatpy_dump.py` write the start line before they decompress or decode the input, so a run that never ends leaves a start line without an end. A script wraps each martinobdl/ITCH run the same way. The log is committed after each run outside a benchmark slot, and after each benchmark slot as a whole, since a commit inside a slot would be another job (section 6.7); every run in it is published (section 7).
 
 ### 1.6 Which run counts
 
@@ -195,7 +195,7 @@ Reported per symbol: rows, agreeing rows, R2 rows by mechanism and reference, un
 
 ### 6.1 Machine
 
-One laptop: Intel Core Ultra 7 256V, 4 performance cores and 4 low-power efficient cores, 8 threads, AVX2 without AVX-512, 12 MB cache, 16 GB LPDDR5X at 8533 MT/s; Windows 11; WSL2 with Ubuntu 24.04, 8 vCPUs and about 11 GiB of memory; GCC 13.3.0. Each result file records the kernel, the compiler, the flags, the commit, the SHA-256 of the input and `lscpu`.
+One laptop: Intel Core Ultra 7 256V, 4 performance cores and 4 low-power efficient cores, 8 threads, AVX2 without AVX-512, 12 MB cache, 16 GB LPDDR5X at 8533 MT/s; Windows 11; WSL2 with Ubuntu 24.04, 8 vCPUs and about 11 GiB of memory; GCC 13.3.0. Each slot records once, in `bench-results/<slot>/machine.txt`, the kernel, the compiler, `lscpu`, the flags of `/proc/cpuinfo` and the SHA-256 of the input; each run's result file records the build's commit, flags and decoding and decompression variants, and the input's size.
 
 ### 6.2 Builds
 
@@ -208,48 +208,51 @@ Both from the same commit, `-std=c++20`, no LTO, no profile-guided optimisation,
 
 ### 6.3 Modes
 
-Every mode reports messages per second: the number of messages in the file divided by the time of the timed part.
+Every mode reports messages per second: the number of messages in the file divided by the time of the timed part, in whole messages per second. Cycles are turned into time at the mean of the run's two calibrated counter rates (section 6.4), rounded down to whole hertz; times per message are in whole nanoseconds, rounded down.
 
-| Mode | Timed part |
+| Mode | What runs; what is timed |
 |---|---|
-| `inflate` | Decompression only; the output is discarded |
-| `decode` | Decompression, framing and decoding, one 1 MiB block after the other; the decoder's time is summed over blocks; no book |
-| `handler` | Decompression, decoding and the book, one block after the other; the time of decoding and the book is summed over blocks. Also reported: wall time end to end |
-| `latency` | As `handler`, with each message timed; reported as percentiles of the time per message, by type and over all messages |
-| `handler-memory` | Development file only: the file is decompressed into memory before timing; then as `handler` |
+| `inflate` | Decompression only, all of it timed; the output is discarded. `itchbook bench` counts no messages in this mode; its messages per second use the correctness run's count |
+| `decode` | Decompression, framing and decoding, one 1 MiB block after the other; the time of framing and decoding is summed over blocks. Each decoded message passes through a compiler barrier, so no field read is left out; no book |
+| `handler` | Decompression, decoding and the book, one block after the other; the time of framing, decoding and the book is summed over blocks. The state digests at the system events (section 6.7) are inside the timed part; invariants are not checked. Also reported: wall time end to end, from opening the file to the last message, by `clock_gettime(CLOCK_MONOTONIC)` |
+| `latency` | As `handler`, with each message timed (section 6.4); reported as the 50th, 90th, 99th, 99.9th and 99.99th percentiles and the maximum of the time per message, by type and over all messages. The time of a System Event message includes its state digest |
+| `handler-memory` | Development file only, in the slot of section 6.8: the file is decompressed into memory before timing; then as `handler`. Its wall time end to end includes decompressing into memory |
 
 ### 6.4 Timer
 
 - The time stamp counter, read with `lfence` before and after the timed region. Its rate is calibrated against `clock_gettime(CLOCK_MONOTONIC)` over 1 s before and after each run.
 - Required: `constant_tsc` and `nonstop_tsc` among the flags in `/proc/cpuinfo`. If they are missing, `clock_gettime(CLOCK_MONOTONIC)` is the timer instead, by an amendment made before the freeze.
-- Per-message times go into a histogram with 128 buckets per power of two of cycles, so each bucket is less than 0.8% wide relative to its value.
+- Per-message times go into a histogram with 128 buckets per power of two of cycles, one cycle wide below 128 cycles, so each bucket is less than 0.8% wide relative to its value. A percentile is the lower bound of the bucket that holds it, turned into nanoseconds as section 6.3 says.
 - The cost of an empty timed region is measured 10 million times in every run; its p50 and p99 are reported beside the results and not subtracted.
 
 ### 6.5 Rounds and figures
 
 - The process is pinned to one vCPU with `taskset -c 2`. Which physical core, performance or low-power, runs that vCPU is up to Windows and is not controlled.
 - Each slot starts with one warm-up run of every configuration, not counted.
-- Then 10 rounds (5 for `latency`). Each round runs every configuration once, in an order that rotates by one position each round.
-- Figures per configuration: the median over valid rounds, with the minimum and maximum. Percentiles come from each run's histogram and are reported the same way. Every round is kept in `bench-results/`.
+- Then 10 rounds. Round r runs the slot's list of configurations once each, starting from its r-th configuration and wrapping round to its start; rounds 6 to 10 then leave out the configurations of `latency` mode. The warm-up runs the list in its own order. The list is that of `tools/bench_summary.py` for the slot, and the whole schedule is written to `bench-results/<slot>/schedule.txt` before the first run.
+- Figures per configuration: the median over valid rounds (for an even number, the mean of the two middle values, rounded down to an integer), with the minimum and maximum. Percentiles come from each run's histogram and are reported the same way. Every round is kept in `bench-results/`.
 - A configuration gets figures only with at least 8 valid rounds of 10, or 4 of 5; otherwise it has no figures and is reported as not run.
-- Two configurations are called different only if their ranges over rounds do not overlap; otherwise "no difference shown".
+- Two configurations are called different only if their ranges over rounds, from minimum to maximum, do not overlap; otherwise "no difference shown".
 
 ### 6.6 Preconditions
 
-Before each slot, `scripts/precheck.sh` (in WSL) and `scripts/precheck.ps1` (on Windows) check, and write to `bench-results/<slot>/precheck.txt`: that no other job runs on the machine; that the 1-minute load average in WSL is below 0.5; that Windows' total CPU use, sampled by `typeperf "\Processor(_Total)\% Processor Time" -si 1 -sc 60`, averages below 10%; and that the laptop is on mains power, which `Win32_Battery` reports as any `BatteryStatus` other than 1 (discharging). A failed check is repeated after 5 minutes; after three failures the slot runs nothing and is listed, and the measurement moves to a later slot.
+Before each slot, `scripts/precheck.sh` (in WSL) and `scripts/precheck.ps1` (on Windows) check, and write to `bench-results/<slot>/precheck.txt` together with WSL's list of processes: that the 1-minute load average in WSL is below 0.50; that Windows' total CPU use, sampled by `typeperf "\Processor(_Total)\% Processor Time" -si 1 -sc 60`, averages below 10.00% over the samples it returns, which must be at least 59, each read to the hundredth without rounding; that the laptop is on mains power, which `Win32_Battery` reports by listing no battery or no `BatteryStatus` of 1 (discharging); and that the Windows check was written at most 3 minutes before the WSL check. The scripts compare these values as integers in hundredths. A failed check is repeated after 5 minutes; after three failures the slot runs nothing and is listed, and the measurement moves to a later slot.
 
 ### 6.7 An invalid run
 
-- A precondition was not met, or another job ran during the slot.
-- Its message count or any of its digests differs from the correctness run on the same file.
-- The two TSC calibrations of the run differ by more than 0.1%.
+- A precondition was not met, or the vCPUs other than the one the run is pinned to were busy, summed over them, for more than 5% of the run's wall time. `itchbook bench` reads the user, nice, system, irq and softirq times of every vCPU from `/proc/stat`, in the clock ticks it counts (1/100 s in WSL), just before its first counter calibration and just after its second, and the run's wall time is taken over the same span. A job outside WSL during the slot cannot be seen this way; the slot excludes it by arrangement, and this is stated with the results.
+- The vCPUs the process may run on, as `sched_getaffinity` reports them at the start of the run, are not vCPU 2 alone (section 6.5).
+- Its result file shows a decoding variant, a decompression library, a mode or a level structure other than its configuration's, or a commit, a working tree or build flags other than those of the slot's builds (sections 6.1 and 6.2).
+- Its output differs from the correctness run on the same file: the number of decompressed bytes in `inflate` mode, the number of messages and the count of each type in `decode` mode, and the number of messages and every state digest in the other modes.
+- Its timed part counted no cycles.
+- Its two counter calibrations differ by more than 0.1% of the smaller one: the difference times 1,000 exceeds the smaller rate. Cycles are turned into time at the mean of the two (section 6.3) whether or not the run is valid.
 - It crashed or was stopped.
 
-Invalid runs stay in `bench-results/`, listed with the reason, and are not used for figures. A configuration may be rerun at most twice in a slot; every attempt is listed.
+Invalid runs stay in `bench-results/`, listed with the reason, and are not used for figures. An invalid run is repeated at the end of its round, at most twice per configuration in a slot; a valid repeat counts for that round, and every attempt is listed.
 
 ### 6.8 Choices made on the development file
 
-Before the freeze, three choices are measured on the development file, `native` build, in one slot: the decoding variants of DECISIONS.md D005 in `decode` mode; zlib-ng against zlib (D006) in `inflate` mode; the three level structures of D009 in `handler` mode (10 rounds) and `latency` mode (5 rounds). Google Benchmark v1.10.0 microbenchmarks on synthetic messages (`--benchmark_repetitions=10 --benchmark_enable_random_interleaving=true`) are reported beside them. An alternative replaces a default only if it is faster and the ranges do not overlap (section 6.5); the defaults are `memcpy` decoding, zlib-ng and, among the level structures, the one with the highest median throughput, or, if its range overlaps another's, the one of those two with the lower median p99. The choices are written into this table at the freeze, and the final file runs them in both builds.
+Before the freeze, three choices are measured on the development file, `native` build, in one slot: the decoding variants of DECISIONS.md D005 in `decode` mode; zlib-ng against zlib (D006) in `inflate` mode; the three level structures of D009 in `handler` mode (10 rounds) and `latency` mode (5 rounds). Each comparison uses the defaults of the other two choices. Google Benchmark v1.10.0 microbenchmarks on synthetic messages (`--benchmark_repetitions=10 --benchmark_enable_random_interleaving=true`), pinned as in section 6.5, and the three structures in `handler-memory` mode are reported beside them from the same slot and choose nothing. The slot is the first whose preconditions pass; this rule was entered before it ran (section 8), is not changed once its figures are seen, and a second slot runs only after a defect in the benchmark code is fixed and entered in section 8. Configurations without figures (section 6.5) take no part. For decoding and decompression, an alternative replaces the default, `memcpy` decoding and zlib-ng, only if both have figures, its median throughput is higher and the ranges do not overlap. A level structure takes part only if its `handler` and `latency` configurations both have figures. The candidates are the structures that take part with the highest median `handler` throughput and those whose range overlaps the range of one of them. A single candidate is chosen; among several, the one with the lowest median p99 per message over all messages in `latency` mode, in nanoseconds (section 6.3), then, on a tie, the one with the highest median `handler` throughput, then the first of the sorted array, the price-indexed array and the map. If no level structure takes part, the sorted array, `itchbook`'s default, stays. The choices are written into this table at the freeze, and the final file runs them in both builds.
 
 | Choice | Result on the development file | Chosen |
 |---|---|---|
@@ -278,3 +281,4 @@ The benchmarks set no threshold. Every figure is a result on this laptop, as sec
 |---|---|---|---|
 | 2026-12-03 | 6.9; SPEC.md section 10 | The first version's two performance thresholds (handler throughput at least 10 million messages per second, median of the rounds; p99 time per message at most 1 µs) are removed; benchmark figures are reported without a threshold | Removed before any benchmark ran and before the development file was downloaded |
 | 2026-12-03 | 5.1 | martinobdl/ITCH is built with `-include cstdint` added to its own flags on the `make` command line | At commit 2c3ab03, `make` with GCC 13.3.0 stops at include/utility.hpp:16 ('uint64_t' does not name a type); with the flag it builds under -Werror with no warning |
+| 2026-12-03 | 1.2, 1.5, 6.1, 6.3, 6.4, 6.5, 6.6, 6.7, 6.8 | The benchmark method made exact before any timed run: what each mode times and checks, latency in rounds 1 to 5, the median of an even count, prechecks compared in hundredths, a run invalid when the other vCPUs were busy for over 5% of its wall time, reruns at the end of the round, and the level structure chosen when several ranges overlap or p99 ties; a run is also invalid off vCPU 2, with a build or mode not its configuration's, or with no cycles counted; calibrations compared against the smaller rate; the busy check spans both calibrations | Written before the first slot; no benchmark had run |
