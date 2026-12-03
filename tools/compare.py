@@ -2,13 +2,14 @@
 """Compares this book's rows with the two reference implementations (PROTOCOL.md section 5).
 
 Usage:
-  compare.py --check CHECK_JSON --ours DIR --martinobdl DIR --meatpy DIR --out SUMMARY_JSON
-             [--details PATH] SYMBOL...
+  compare.py --check CHECK_JSON --dump DUMP_JSON --ours DIR --martinobdl DIR --meatpy DIR
+             --out SUMMARY_JSON [--details PATH] SYMBOL...
 
-Inputs, per symbol: DIR/SYMBOL.csv from `itchbook dump`; martinobdl/ITCH's `*_SYMBOL_book_5.csv`
-and `*_SYMBOL_message.csv` with `martinobdl-runs.jsonl` from scripts/martinobdl.sh; MeatPy's
-SYMBOL.csv with `meatpy-runs.jsonl` from tools/meatpy_dump.py. CHECK_JSON is `itchbook check`'s
-report on the same file, for the R-a classification after R-b (PROTOCOL.md 4.3).
+Inputs, per symbol: DIR/SYMBOL.csv from `itchbook dump` (depth 5), whose report is DUMP_JSON;
+martinobdl/ITCH's `*_SYMBOL_book_5.csv` and `*_SYMBOL_message.csv` with `martinobdl-runs.jsonl`
+from scripts/martinobdl.sh; MeatPy's SYMBOL.csv with `meatpy-runs.jsonl` from
+tools/meatpy_dump.py. CHECK_JSON is `itchbook check`'s report on the same file: completeness,
+the ranking, and the R-a classification after R-b (PROTOCOL.md 4.3).
 
 The summary holds counts only. --details writes the first disagreeing rows of each symbol, which
 are row-level data and stay on this computer (DATA.md).
@@ -102,7 +103,14 @@ def one(pattern):
     return found[0] if len(found) == 1 else None
 
 
-def compare_symbol(symbol, args, martinobdl_run, meatpy_run, details):
+def has_rows(path):
+    with open(path, newline="") as f:
+        next(f, None)
+        return next(f, None) is not None
+
+
+def compare_symbol(symbol, args, martinobdl_run, meatpy_run, details, run_reasons=()):
+    """run_reasons: why no symbol can be compared (completeness, a run that did not complete)."""
     s = {
         "symbol": symbol,
         "rows": 0,
@@ -124,11 +132,13 @@ def compare_symbol(symbol, args, martinobdl_run, meatpy_run, details):
     m_book = one(os.path.join(glob.escape(args.martinobdl), f"*_{glob.escape(symbol)}_book_5.csv"))
     m_msg = one(os.path.join(glob.escape(args.martinobdl), f"*_{glob.escape(symbol)}_message.csv"))
     p_path = os.path.join(args.meatpy, symbol + ".csv")
-    reasons = []
-    if not martinobdl_run or martinobdl_run.get("exit_status") != 0 or not m_book or not m_msg:
-        reasons.append("martinobdl/ITCH did not run to the end or wrote no files")
-    if not meatpy_run or not meatpy_run.get("completed") or not os.path.exists(p_path):
-        reasons.append("MeatPy did not run to the end or wrote no file")
+    reasons = list(run_reasons)
+    if (not martinobdl_run or martinobdl_run.get("exit_status") != 0 or not m_book or not m_msg
+            or not has_rows(m_book)):
+        reasons.append("martinobdl/ITCH did not run to the end or wrote no rows")
+    if (not meatpy_run or not meatpy_run.get("completed") or not os.path.exists(p_path)
+            or not has_rows(p_path)):
+        reasons.append("MeatPy did not run to the end or wrote no rows")
     if reasons:
         s["status"] = "not run"
         s["reason"] = "; ".join(reasons)
@@ -158,6 +168,8 @@ def compare_symbol(symbol, args, martinobdl_run, meatpy_run, details):
                             "martinobdl": None if m is sentinel else list(m[0]) + m[1],
                             "meatpy": None if p is sentinel else p})
             break
+        if len(o) != 4 + LEVEL_FIELDS or len(m[1]) != LEVEL_FIELDS or len(p) != 3 + LEVEL_FIELDS:
+            raise ValueError(f"{symbol}: rows must hold {DEPTH} levels per side")
         s["rows"] += 1
         levels = o[4:]
         m_levels = m[1]
@@ -212,22 +224,17 @@ def classify_r_a(check, symbols):
     """R-a after R-b (PROTOCOL.md 4.3 and 4.5): a failure on a crossed or locked book is K3 only
     for a symbol compared in R-b whose references both show a crossed or locked book."""
     ra = check["r_a"]
-    compared = {s["symbol"]: s for s in symbols}
-    k3 = 0
-    k4 = ra["e_messages"]["k4_if_not_k3"]
-    for sym in ra["by_symbol"]:
-        pending = sym["crossed_or_locked_pending_r_b"]
-        if pending == 0:
+    pending = {sym.get("symbol"): sym["crossed_or_locked_pending_r_b"] for sym in ra["by_symbol"]}
+    confirmed = {}
+    for s in symbols:
+        if s["status"] == "not run" or s["alignment_mismatch"] is not None:
             continue
-        s = compared.get(sym.get("symbol"))
-        if s is not None and s["status"] != "not run" and s["alignment_mismatch"] is None:
-            if s["k3_candidates"] != pending:
-                raise ValueError(f"{sym.get('symbol')}: the dump flags {s['k3_candidates']} "
-                                 f"executions on a crossed book, check counts {pending}")
-            k3 += s["k3"]
-            k4 += pending - s["k3"]
-        else:
-            k4 += pending
+        if s["k3_candidates"] != pending.get(s["symbol"], 0):
+            raise ValueError(f"{s['symbol']}: the dump flags {s['k3_candidates']} executions on a "
+                             f"crossed book, check counts {pending.get(s['symbol'], 0)}")
+        confirmed[s["symbol"]] = s["k3"]
+    k3 = sum(confirmed.values())
+    k4 = ra["e_messages"]["k4_if_not_k3"] + sum(pending.values()) - k3
     if not check["completed"] or check["completeness"] != "met":
         status = "not run"
     elif ra["a1_failures_total"] > 0 or k4 > 0:
@@ -240,6 +247,7 @@ def classify_r_a(check, symbols):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--check", required=True)
+    ap.add_argument("--dump", required=True)
     ap.add_argument("--ours", required=True)
     ap.add_argument("--martinobdl", required=True)
     ap.add_argument("--meatpy", required=True)
@@ -249,12 +257,30 @@ def main():
     args = ap.parse_args()
     with open(args.check) as f:
         check = json.load(f)
+    with open(args.dump) as f:
+        dump = json.load(f)
     m_runs = read_runs(os.path.join(args.martinobdl, "martinobdl-runs.jsonl"))
-    p_runs = read_runs(os.path.join(args.meatpy, "meatpy-runs.jsonl"))
+    p_path = os.path.join(args.meatpy, "meatpy-runs.jsonl")
+    p_runs = read_runs(p_path)
+    pass1 = None
+    if os.path.exists(p_path):
+        with open(p_path) as f:
+            pass1 = json.loads(next(f, "{}"))
+    # PROTOCOL.md section 2: R-b is not run without completeness; a tool that stopped early or
+    # read only part of the input is a run that did not complete.
+    reasons = []
+    if not check["completed"] or check["completeness"] != "met":
+        reasons.append("completeness not met, or check did not complete")
+    if not dump["completed"]:
+        reasons.append("itchbook dump did not complete")
+    if not pass1 or pass1.get("message_bytes") != pass1.get("stream_bytes"):
+        reasons.append("MeatPy's reader did not read the whole input")
     details = []
-    symbols = [compare_symbol(sym, args, m_runs.get(sym), p_runs.get(sym), details)
+    symbols = [compare_symbol(sym, args, m_runs.get(sym), p_runs.get(sym), details, reasons)
                for sym in args.symbols]
+    ranking = [c.get("symbol") for c in check.get("ranking", {}).get("compared", [])]
     summary = {"r_b": r_b_status(symbols), "r_a": classify_r_a(check, symbols),
+               "symbols_are_the_ranking": ranking == args.symbols,
                "mechanisms": [mid for mid, _, _ in MECHANISMS], "symbols": symbols}
     with open(args.out, "w") as f:
         json.dump(summary, f, indent=1)

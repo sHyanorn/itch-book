@@ -1,17 +1,18 @@
 #!/bin/bash
 # Runs martinobdl/ITCH once per symbol on the decompressed copy written by `itchbook inflate`
-# (PROTOCOL.md 5.1): `BookConstructor RAW DIR/ DIR/ 5 SYMBOL`. Its wrapper script is not used.
-# Usage: scripts/martinobdl.sh BOOKCONSTRUCTOR SOURCE.gz RAW DIR SYMBOL...
-# SOURCE.gz is the file RAW was inflated from. Each run's exit status and wall time go to
-# DIR/martinobdl-runs.jsonl, its console output to DIR/SYMBOL.log. If SOURCE.gz is the final file
-# (by its size or the first-MiB hash in include/itchbook/guard.hpp), the tree must contain the tag
-# protocol-freeze and be clean, and the runs are logged in bench-results/final/runs.jsonl
-# (PROTOCOL.md 1.4 and 1.5).
+# (PROTOCOL.md 5.1): `BookConstructor DIR/raw.itch DIR/ DIR/ 5 SYMBOL`. Its wrapper script is not
+# used. Usage: scripts/martinobdl.sh ITCHBOOK BOOKCONSTRUCTOR SOURCE.gz DIR SYMBOL...
+# The script writes the copy itself, so the copy always comes from SOURCE.gz through the guard of
+# `itchbook`. Each run's exit status and wall time go to DIR/martinobdl-runs.jsonl, its console
+# output to DIR/SYMBOL.log. If SOURCE.gz is the final file (by its size or the first-MiB hash in
+# include/itchbook/guard.hpp), the tree must contain the tag protocol-freeze and be clean, and the
+# runs are logged in bench-results/final/runs.jsonl (PROTOCOL.md 1.4 and 1.5).
 set -euo pipefail
 
-[ $# -ge 5 ] || { echo "usage: $0 BOOKCONSTRUCTOR SOURCE.gz RAW DIR SYMBOL..." >&2; exit 2; }
+[ $# -ge 5 ] || { echo "usage: $0 ITCHBOOK BOOKCONSTRUCTOR SOURCE.gz DIR SYMBOL..." >&2; exit 2; }
 ARGS=("$@")
-BIN=$1; SRC=$2; RAW=$3; DIR=${4%/}; shift 4
+IB=$1; BIN=$2; SRC=$3; DIR=${4%/}; shift 4
+RAW=$DIR/raw.itch
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 LOG=$REPO/bench-results/final/runs.jsonl
 
@@ -45,19 +46,26 @@ if [ $final = 1 ]; then
 fi
 
 mkdir -p "$DIR"
-status=0
 outputs=("$DIR/martinobdl-runs.jsonl")
 : > "$DIR/martinobdl-runs.jsonl"
+status=0
+inflated=1
+"$IB" inflate "$SRC" --out "$RAW" || { inflated=0; status=1; }
 for sym in "$@"; do
+  book=$DIR/raw.itch_${sym}_book_5.csv
+  message=$DIR/raw.itch_${sym}_message.csv
+  rm -f "$book" "$message"  # no earlier run's rows may stand in for this one's
+  rc=1
   t0=$(date +%s.%N)
-  rc=0
-  "$BIN" "$RAW" "$DIR/" "$DIR/" 5 "$sym" > "$DIR/$sym.log" 2>&1 || rc=$?
+  if [ $inflated = 1 ]; then
+    rc=0
+    "$BIN" "$RAW" "$DIR/" "$DIR/" 5 "$sym" > "$DIR/$sym.log" 2>&1 || rc=$?
+  fi
   t1=$(date +%s.%N)
   [ $rc = 0 ] || status=1
   printf '{"symbol":%s,"exit_status":%d,"seconds":%s}\n' "$(json_string "$sym")" "$rc" \
     "$(echo "$t0 $t1" | awk '{printf "%.3f", $2 - $1}')" >> "$DIR/martinobdl-runs.jsonl"
-  name=$(basename "$RAW")
-  outputs+=("$DIR/${name}_${sym}_book_5.csv" "$DIR/${name}_${sym}_message.csv")
+  outputs+=("$book" "$message")
 done
 
 if [ $final = 1 ]; then

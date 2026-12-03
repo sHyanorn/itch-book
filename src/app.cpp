@@ -129,8 +129,14 @@ int dump(const Args& a, const AppContext& ctx, std::vector<std::string>& outputs
   for (const std::string& s : a.symbols) {
     outputs.push_back((std::filesystem::path(*a.out) / (s + ".csv")).string());
   }
+  // The report goes to a file as well, so the run log can hash it.
+  const std::string report_path = (std::filesystem::path(*a.out) / "dump.json").string();
+  outputs.push_back(report_path);
   const DumpResult r = run_dump(a.file, options);
   const std::string report = dump_report(r, a.file) + "\n";
+  File f = open_out(report_path);
+  write_all(f.get(), report.data(), report.size(), report_path);
+  if (std::fclose(f.release()) != 0) throw std::runtime_error("cannot write " + report_path);
   write_all(stdout, report.data(), report.size(), "standard output");
   if (!r.check.completed()) std::fprintf(stderr, "itchbook: %s\n", r.check.stop_reason.c_str());
   for (const DumpedSymbol& s : r.symbols) {

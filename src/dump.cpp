@@ -139,6 +139,7 @@ class RowWriter {
   static constexpr std::size_t kRow = 64 + kMaxDepth * 4 * 21 + 2;
 
   void resolve(const Symbol& symbol, std::uint16_t locate) {
+    slot_[locate] = -1;  // a code announced again for another symbol stops writing to the old file
     for (std::size_t i = 0; i < wanted_.size(); ++i) {
       if (wanted_[i] != symbol) continue;
       if (out_[i].locate != 0 && out_[i].locate != locate) {

@@ -128,6 +128,8 @@ TEST(RunLog, ARunOnTheFinalFileWritesStartAndEndLines) {
   ASSERT_EQ(log.size(), 6u);
   EXPECT_NE(log[5].find("\"sha256\":\"" + sha256_file(dir + "/rows/S1.csv") + "\""),
             std::string::npos);
+  EXPECT_NE(log[5].find("\"sha256\":\"" + sha256_file(dir + "/rows/dump.json") + "\""),
+            std::string::npos);
   EXPECT_NE(log[0].find("\"event\":\"start\""), std::string::npos);
   EXPECT_NE(log[0].find("\"commit\":\"abc123\""), std::string::npos);
   EXPECT_NE(log[0].find("\"command\":[\"itchbook\",\"check\""), std::string::npos);

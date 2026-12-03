@@ -176,6 +176,54 @@ class Compare(unittest.TestCase):
         ra = compare.classify_r_a(check_json(crossed=2, symbol="OTHER"), [])
         self.assertEqual((ra["k4"], ra["status"]), (2, "not met"))
 
+    def test_a_reference_without_rows_is_not_run(self):
+        f = Files(self.dir.name)
+        f.row(("1", "A", "7"), levels(bid=(1_000_000, 100)))
+        f.p = []
+        s = self.run_symbol(f)
+        self.assertEqual(s["status"], "not run")
+
+    def test_book_and_message_rows_of_martinobdl_must_share_a_time(self):
+        f = Files(self.dir.name)
+        f.row(("1", "A", "7"), levels(bid=(1_000_000, 100)))
+        args = f.write()
+        book = compare.one(os.path.join(args.martinobdl, "*_book_5.csv"))
+        with open(book, "w") as out:
+            out.write("header\n2," + ",".join(m_levels(levels(bid=(1_000_000, 100)))) + "\n")
+        with self.assertRaises(ValueError):
+            list(compare.martinobdl_rows(book, compare.one(os.path.join(args.martinobdl,
+                                                                         "*_message.csv"))))
+
+    def test_without_completeness_every_symbol_is_not_run(self):
+        f = Files(self.dir.name)
+        f.row(("1", "A", "7"), levels(bid=(1_000_000, 100)))
+        args = f.write()
+        check = check_json()
+        check["completeness"] = "not met"
+        paths = {}
+        for name, data in (("check", check), ("dump", {"completed": True})):
+            paths[name] = os.path.join(self.dir.name, name + ".json")
+            with open(paths[name], "w") as out:
+                json.dump(data, out)
+        with open(os.path.join(args.meatpy, "meatpy-runs.jsonl")) as src:
+            runs = src.read()
+        with open(os.path.join(args.meatpy, "meatpy-runs.jsonl"), "w") as out:
+            out.write(json.dumps({"pass": 1, "message_bytes": 9, "stream_bytes": 9}) + "\n" + runs)
+        summary = os.path.join(self.dir.name, "summary.json")
+        argv = ["compare.py", "--check", paths["check"], "--dump", paths["dump"], "--ours",
+                args.ours, "--martinobdl", args.martinobdl, "--meatpy", args.meatpy, "--out",
+                summary, "S1"]
+        saved = sys.argv
+        try:
+            sys.argv = argv
+            compare.main()
+        finally:
+            sys.argv = saved
+        with open(summary) as src:
+            result = json.load(src)
+        self.assertEqual((result["r_b"], result["r_a"]["status"]), ("not run", "not run"))
+        self.assertIn("completeness", result["symbols"][0]["reason"])
+
     def test_r_b_status_combines_symbols(self):
         self.assertEqual(compare.r_b_status([{"status": "met"}, {"status": "not run"}]), "not run")
         self.assertEqual(compare.r_b_status([{"status": "not run"}, {"status": "not met"}]),

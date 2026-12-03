@@ -81,6 +81,15 @@ TEST(Dump, FlagsAnExecutionThatFailedA2OnACrossedBook) {
   EXPECT_EQ(d.rows[5], "14,E,1,0,1000000,90,980000,100,990000,90,,");
 }
 
+TEST(Dump, StopsWritingALocateAnnouncedAgainForAnotherSymbol) {
+  Stream b;
+  b.add(1, 1, 'B', 100, 1'000'000, 10).directory(1, "S9", 11).add(1, 2, 'B', 5, 990'000, 12);
+  const Dumped d = dump_s1(b, 1);
+  ASSERT_TRUE(d.result.completed());
+  EXPECT_EQ(d.result.symbols[0].rows, 1u);
+  EXPECT_EQ(d.rows.size(), 2u);
+}
+
 TEST(Dump, ReportsASymbolNeverAnnounced) {
   TempFile f(gzip(Stream::session(Stream{}).bytes));
   const std::string dir = f.path() + ".d";

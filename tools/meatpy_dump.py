@@ -224,8 +224,10 @@ def process_symbol(symbol, intermediate, out_dir):
 def run(path, symbols, out_dir):
     os.makedirs(out_dir, exist_ok=True)
     intermediate = os.path.join(out_dir, "intermediate.itch")
-    if os.path.exists(intermediate):
-        os.remove(intermediate)  # ITCH50Writer appends
+    # ITCH50Writer appends; an earlier run's summary must not outlive a run that fails.
+    for stale in (intermediate, os.path.join(out_dir, "meatpy-runs.jsonl")):
+        if os.path.exists(stale):
+            os.remove(stale)
     start = time.monotonic()
     pass1 = write_intermediate(path, symbols, intermediate)
     pass1["seconds"] = round(time.monotonic() - start, 3)
@@ -253,7 +255,8 @@ def main():
         return 3
     log = RunLog(["tools/meatpy_dump.py", *sys.argv[1:]]) if final else None
     outputs = [os.path.join(args.out, "meatpy-runs.jsonl")]
-    outputs += [os.path.join(args.out, s + ".csv") for s in symbols]
+    for s in symbols:
+        outputs += [os.path.join(args.out, s + ".csv"), os.path.join(args.out, s + ".exceptions.jsonl")]
     status = 3
     try:
         run(args.file, symbols, args.out)
