@@ -127,25 +127,29 @@ class CountingFile:
 
 
 def write_intermediate(path, symbols, intermediate):
-    """Pass 1. Returns whether the input ended with BinaryFILE's end frame (C4)."""
+    """Pass 1. Returns what MeatPy's reader got through: messages, the bytes they span, the
+    decompressed bytes read, and whether the input ended with BinaryFILE's end frame (C4)."""
     from meatpy.itch50 import ITCH50MessageReader, ITCH50Writer
 
-    consumed = 0
+    messages = consumed = 0
+    end_frame = False
     with gzip.open(path, "rb") as raw, ITCH50Writer(intermediate, symbols=symbols) as writer:
         stream = CountingFile(raw)
         try:
             # The reader's own framing over the decompressed stream; counting needs the handle.
             for message in ITCH50MessageReader()._read_messages(stream):
+                messages += 1
                 consumed += 2 + message.message_size
                 writer.process_message(message)
         except ValueError:
             # MeatPy raises on a payload of length zero (PROTOCOL.md 5.2): the end frame only if
             # nothing follows it.
-            rest = stream.f.read(1)
-            if not (rest == b"" and stream.bytes == consumed + 2):
+            if not (stream.f.read(1) == b"" and stream.bytes == consumed + 2):
                 raise
-            return True
-    return False
+            end_frame = True
+            consumed += 2
+    return {"messages": messages, "message_bytes": consumed, "stream_bytes": stream.bytes,
+            "end_frame": end_frame}
 
 
 def levels_of(lob):
@@ -223,10 +227,11 @@ def run(path, symbols, out_dir):
     if os.path.exists(intermediate):
         os.remove(intermediate)  # ITCH50Writer appends
     start = time.monotonic()
-    end_frame = write_intermediate(path, symbols, intermediate)
-    pass1 = round(time.monotonic() - start, 3)
+    pass1 = write_intermediate(path, symbols, intermediate)
+    pass1["seconds"] = round(time.monotonic() - start, 3)
     with open(os.path.join(out_dir, "meatpy-runs.jsonl"), "w") as runs:
-        runs.write(json.dumps({"pass": 1, "seconds": pass1, "end_frame": end_frame}) + "\n")
+        runs.write(json.dumps({"pass": 1, **pass1}) + "\n")
+        print(json.dumps({"pass": 1, **pass1}), flush=True)
         for symbol in symbols:
             result = process_symbol(symbol, intermediate, out_dir)
             runs.write(json.dumps(result) + "\n")
