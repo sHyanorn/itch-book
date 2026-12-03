@@ -104,7 +104,7 @@ For each `E`, `C`, `X`, `D` and `U` message, in this order, the first check that
 For each `A` and `F` message: reference already live, if its reference names a live order.
 
 - **Criterion**: 0 failures. No exception class.
-- A message that fails leaves this book unchanged; for a `U`, the original order stays and the new one is not added. R-b still writes a row for it (section 5.4).
+- A message that fails leaves this book unchanged; for a `U`, the original order stays and the new one is not added. This book still writes its row in R-b (section 5.4); section 5.5 says how the row of a message that failed with kind unknown reference or other locate is aligned.
 
 ### 4.3 A2: the best price
 
@@ -167,15 +167,16 @@ The symbols considered are those with at least one book message (`A`, `F`, `E`, 
 - With MeatPy, prices and shares are compared as integers.
 - martinobdl stores a price as the `double` result of the integer divided by 10,000 and writes it through an output stream with the default precision of six significant digits, the `%g` format. `tools/compare.py` writes this book's price as `'%.6g' % (raw / 10000)` in Python, the same double division followed by a correctly rounded `%g` conversion, and compares the text; shares are compared as integers. Before the freeze this is checked by running martinobdl/ITCH on a synthetic file whose prices cover every digit position up to 200,000.0000, and every printed price must equal the script's text. This is the only floating point in the repository: the book, the checks and every output of `itchbook` stay in integers.
 - Six significant digits cannot show the cents of prices at or above 10,000.00. A row is **high-priced** if any price in this book's levels 1 to 5, on either side, is at or above 10,000.0000. High-priced rows are classified like every other row and are also counted separately; for them the comparison with martinobdl covers six significant digits only, which is stated with the results.
-- **Alignment**: for each reference, the rows of a symbol must equal this book's rows in number, and their keys must be equal row by row. At the first mismatch the symbol's comparison stops and is reported with the rows compared so far.
+- **Alignment**: for each reference, the rows of a symbol must equal this book's rows in number, and their keys must be equal row by row, with one exception. A row of this book whose message failed A1 with kind unknown reference or other locate (section 4.2) is **unpaired** for a reference whose next row has a different key or that has no next row. Such a reference has not applied the message to the symbol's book: martinobdl/ITCH writes a row for an `E`, `C`, `X`, `D` or `U` exactly when its pool for the symbol holds the order (src/BookConstructor.cpp, `next()` and `updateMessage()`), and MeatPy writes none only when the reference is in no set of `ITCH50Writer` or of its processors (section 5.2). An unpaired row is not compared with that reference, and the reference's next row is aligned with this book's next row. At the first other mismatch the symbol's comparison stops and is reported with the rows compared so far.
 
 ### 5.6 Classes and mechanisms
 
 | Class | Row | Allowed |
 |---|---|---|
 | Agree | This book agrees with both references | |
+| Unpaired | This book's row has no counterpart in one or both references (section 5.5) and agrees with every reference that has one | Any number, reported by reference |
 | R2 | This book agrees with exactly one reference | Any number, if each R2 row matches a mechanism in the frozen list below; such rows are explained |
-| R1 | This book agrees with neither reference | 0 |
+| R1 | This book agrees with neither reference, or an unpaired row disagrees with the reference that has a counterpart | 0 |
 
 The list of mechanisms is written from the development file and frozen with this document. Each entry gives an identifier, the reference it concerns, the reference's code line, the specification's text that this book follows and the reference departs from, and a rule over the row and its message that `tools/compare.py` applies to assign rows to it without judgement. An R2 row on the final file that matches no frozen mechanism is unexplained. Any explanation written for it afterwards is published marked post hoc and does not make it explained. If this book and a reference share an error, their rows agree and R-b cannot see it; this is stated as a limit.
 
@@ -189,7 +190,7 @@ The list of mechanisms is written from the development file and frozen with this
 - **Not met**: an alignment mismatch, an R1 row, or an unexplained R2 row.
 - **Not run**: a reference failed to build, install or run, crashed, or wrote no rows for the symbol.
 
-Reported per symbol: rows, agreeing rows, R2 rows by mechanism and reference, unexplained R2 rows, R1 rows, high-priced rows by class, MeatPy exceptions by class, and each tool's wall time.
+Reported per symbol: rows, agreeing rows, unpaired rows by reference, R2 rows by mechanism and reference, unexplained R2 rows, R1 rows, high-priced rows by class, MeatPy exceptions by class, and each reference implementation's wall time.
 
 ## 6. Benchmarks
 
@@ -282,3 +283,4 @@ The benchmarks set no threshold. Every figure is a result on this laptop, as sec
 | 2026-12-03 | 6.9; SPEC.md section 10 | The first version's two performance thresholds (handler throughput at least 10 million messages per second, median of the rounds; p99 time per message at most 1 µs) are removed; benchmark figures are reported without a threshold | Removed before any benchmark ran and before the development file was downloaded |
 | 2026-12-03 | 5.1 | martinobdl/ITCH is built with `-include cstdint` added to its own flags on the `make` command line | At commit 2c3ab03, `make` with GCC 13.3.0 stops at include/utility.hpp:16 ('uint64_t' does not name a type); with the flag it builds under -Werror with no warning |
 | 2026-12-03 | 1.2, 1.5, 6.1, 6.3, 6.4, 6.5, 6.6, 6.7, 6.8 | The benchmark method made exact before any timed run: what each mode times and checks, latency in rounds 1 to 5, the median of an even count, prechecks compared in hundredths, a run invalid when the other vCPUs were busy for over 5% of its wall time, reruns at the end of the round, and the level structure chosen when several ranges overlap or p99 ties; a run is also invalid off vCPU 2, with a build or mode not its configuration's, or with no cycles counted; calibrations compared against the smaller rate; the busy check spans both calibrations | Written before the first slot; no benchmark had run on the development file; `itchbook bench` ran once on a 650 KB synthetic file and the microbenchmarks once under ASan, to check their output format, and no figure was kept |
+| 2026-12-03 | 4.2, 4.3, 5.2, 5.5, 5.6, 5.7 | A row of this book whose message failed A1 with kind unknown reference or other locate is unpaired for a reference that has no row with its key at that point: it is not compared with that reference and alignment goes on; unpaired rows are counted and allowed, and one that disagrees with the reference that has a row is R1 | martinobdl/ITCH at 2c3ab03 writes a row for such a message only if its pool for the symbol holds the order (src/BookConstructor.cpp, lines 61 to 71 and 98 to 101); MeatPy's `ITCH50Writer` keeps it only while its reference is in the writer's set (meatpy/itch50/itch50_writer.py, lines 171 to 188, in the 0.5.0 wheel); on the file of `tools/synth_a1.py`, martinobdl/ITCH wrote no row for 6 such messages and MeatPy none for 4; `tools/compare.py` stopped at the first of them before the change; after it, A1SYM was met, and OTHER, whose order a message of A1SYM named, stopped at the row martinobdl/ITCH wrote for that message; the development file has 0 A1 failures |
