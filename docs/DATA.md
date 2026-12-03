@@ -1,0 +1,47 @@
+# Data
+
+This repository holds no market data and no row-level data derived from it. It holds code, synthetic test messages, counts, timings, agreement rates and the hashes of the input files.
+
+## Files
+
+Two files of one trading day, 2019-12-30, from the sample directory that Nasdaq publishes at https://emi.nasdaq.com/ITCH/ (no account needed). Sizes are those the directory lists.
+
+| Role | File | Bytes | Checksum file | Market |
+|---|---|---|---|---|
+| Development | [`20191230.BX_ITCH_50.gz`](https://emi.nasdaq.com/ITCH/Nasdaq%20BX%20ITCH/20191230.BX_ITCH_50.gz) | 390,561,039 | `20191230.BX_ITCH_50.gz.md5sum`, 70 bytes | Nasdaq BX |
+| Final | [`12302019.NASDAQ_ITCH50.gz`](https://emi.nasdaq.com/ITCH/Nasdaq%20ITCH/12302019.NASDAQ_ITCH50.gz) | 3,524,013,057 | `12302019.NASDAQ_ITCH50.gz.md5sum`, 72 bytes | The Nasdaq Stock Market |
+
+Each file is gzip-compressed, as its name says. The framing inside is expected to be BinaryFILE: every message preceded by a two-byte big-endian length, and a message of length zero marking the end of the session ([BinaryFILE 1.00](https://web.archive.org/web/20101010034816id_/http://nasdaqtrader.com/content/technicalSupport/specifications/dataproducts/binaryfile.pdf)). Nasdaq's description of its historical FTP service says that service's TotalView-ITCH 5.0 files are processed with the BinaryFile protocol ([ITCHFTP](https://web.archive.org/web/20150316033823id_/http://nasdaqtrader.com/content/technicalSupport/specifications/dataproducts/ITCHFTP.pdf)); those files are reached with an account and named differently (`SMMDDYY-v50.txt.gz`). That the two sample files use the same framing is checked by C1 on the first read, and whether they end with the zero-length message by C4 (PROTOCOL.md section 3).
+
+The messages follow Nasdaq TotalView-ITCH 5.0 and BX TotalView-ITCH 5.0. The BX specification gives the same field offsets for the messages it defines; the revision read here, archived on 2017-09-15, defines two fewer, with no IPO Quoting Period Update and no Operational Halt message. The decoder accepts all types of the Nasdaq specification on both files. The specifications are read from the copies the Internet Archive holds: [TotalView-ITCH 5.0, revision of May 3, 2018](https://web.archive.org/web/20190713085337id_/https://www.nasdaqtrader.com/content/technicalsupport/specifications/dataproducts/NQTVITCHspecification.pdf), the revision in force on 2019-12-30, and [BX TotalView-ITCH 5.0](https://web.archive.org/web/20170915195426id_/http://nasdaqtrader.com/content/technicalsupport/specifications/dataproducts/BXTVITCHSpecification.pdf).
+
+The BX file is the development file: code, checks, exception classes and R2 mechanisms are worked out on it. The Nasdaq file is decompressed and decoded only after the tag `protocol-freeze` is pushed, and `itchbook` refuses it otherwise (PROTOCOL.md sections 1.3 and 1.4).
+
+## Getting the files
+
+`scripts/fetch.sh` (written in M1) fetches one file at a time, each as a whole file over HTTPS, with no range requests and no retries in a loop: the checksum file first, then its data file. It compares the data file's size with the table above and its MD5 with the checksum file, and records its SHA-256 and the SHA-256 of its first MiB. If the MD5 differs, the data file is deleted and fetched once more; if it differs again, the script stops and the mismatch is reported. The BX file is fetched and checked before the Nasdaq file is requested. The host's rate limits are not published, so nothing else is requested from it.
+
+| File | MD5 (from its checksum file) | SHA-256 | SHA-256 of the first MiB | Messages | Uncompressed bytes |
+|---|---|---|---|---|---|
+| `20191230.BX_ITCH_50.gz` | filled in after download | filled in after download | filled in after download | filled in by `itchbook check` | filled in by `itchbook check` |
+| `12302019.NASDAQ_ITCH50.gz` | filled in after download | filled in after download | filled in after download, before the freeze | filled in by `itchbook check` after the freeze | filled in by `itchbook check` after the freeze |
+
+The files are kept outside the repository: the development file in the directory named by `ITCH_DATA`, the final file in its own directory named by `ITCH_FINAL`. `.gitignore` excludes `*.gz`, `*.csv` and `data/`.
+
+## Terms
+
+The directory pages at emi.nasdaq.com state no terms of use, and no licence was found for these files. Nasdaq's data policy pages could not be read on 2026-12-03 (they return a security check page). The files are therefore used on one computer only, and nothing published here contains them or lets them be rebuilt:
+
+- Published: hashes of the input files, message counts by type and by symbol, counts and rates of the checks in PROTOCOL.md, timings, memory figures, the run log of the final file, and the symbols of R-b with their row counts and agreement rates.
+- Not published: messages, prices, sizes, order reference numbers, timestamps of single messages, book snapshots, or the rows written by `itchbook dump` and by the reference implementations. These rows, the decompressed copy written for martinobdl/ITCH and the intermediate file that MeatPy's `ITCH50Writer` writes stay on the computer that made them and are deleted after the comparison.
+
+## Reference implementations
+
+PROTOCOL.md section 5 runs two open-source implementations on the same files. They are fetched as published and not copied into this repository:
+
+| Implementation | Version | Licence | Source |
+|---|---|---|---|
+| martinobdl/ITCH (C++) | commit `2c3ab0305ab51788ce3283d176e13d6b2910e62b`, 2021-10-22 | Apache-2.0 | https://github.com/martinobdl/ITCH |
+| MeatPy (Python) | 0.5.0, wheel SHA-256 `449203dfddd238bcea4341112d329b57d1c9e426ca5a318044fc7b7564d3d1ad` | BSD-3-Clause | https://pypi.org/project/meatpy/0.5.0/ |
+
+martinobdl/ITCH's wrapper script `BookConstructor.sh` requests the stock locate list from emi.nasdaq.com (line 177 of the script at that commit) and copies the input to `/tmp`; it is not used. Its binary is run directly on the decompressed copy that `itchbook inflate` writes.

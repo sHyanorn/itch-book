@@ -1,0 +1,64 @@
+# Task List
+
+Check off each item when it is done. All tests pass at the end of every milestone. M0 to M2 use synthetic messages only. A slot is a measurement period on an otherwise idle laptop (PROTOCOL.md section 6).
+
+## M0 Project setup
+- [ ] CMake project (3.28 or newer): library `itchbook_core`, executable `itchbook`, tests, benchmarks; dependencies by FetchContent pinned by commit (D018)
+- [ ] Build presets `debug-asan`, `portable` and `native` with the flags of PROTOCOL.md section 6.2
+- [ ] `.clang-format` and the `clang-format` 23.1.5 check; `ruff` 0.17.6 for `tools/` (D019)
+- [ ] CI workflow on `ubuntu-24.04`, actions pinned by commit (D019)
+- [ ] Laptop check, written to `bench-results/machine/`: compiler and sanitizer runtimes, `python3 --version`, `lscpu`, `constant_tsc` and `nonstop_tsc`, the clock source, the cost of a counter read and of `clock_gettime(CLOCK_MONOTONIC)`, and whether `perf_event_open` gives any hardware counter (D013)
+- [ ] Allocation-counting test fixture (D012)
+
+## M1 Framing and decoding
+- [ ] Message type table and golden messages for all 22 types (SPEC.md section 4)
+- [ ] Streaming inflate through zlib's API on zlib-ng, with frames carried across blocks and across gzip members; tests at every split position, with several members and with a damaged trailer (D006)
+- [ ] Decoder with `memcpy` reads; the packed-struct variant behind a build option (D005)
+- [ ] `itchbook check`: counts by type and checks C1 to C6; `itchbook inflate`
+- [ ] The guard and the run log of PROTOCOL.md sections 1.4 and 1.5, with their tests
+- [ ] libFuzzer target over framer and decoder
+- [ ] `scripts/fetch.sh`; fetch the development file and its checksum into `ITCH_DATA`; C1 to C6 and counts on it; fill in DATA.md
+
+## M2 Book
+- [ ] Order pool and open-addressing index, with their own tests (D007)
+- [ ] Level interface and the three structures: sorted array, `std::map`, price-indexed array (D009)
+- [ ] Book rules of SPEC.md section 7 and `check_invariants()`
+- [ ] Table-driven scenarios for every rule; a property test against a plain model, run on all three structures
+- [ ] Fuzz target extended through the handler
+- [ ] R-a counters (A1 in the order of its kinds, A2 with K1 to K4 by symbol, A3) and state digests at the system events
+- [ ] No allocation after start over a synthetic day
+
+## M3 Development file: correctness
+- [ ] `itchbook check` on the development file: R-a counts, peak live orders, symbol ranking
+- [ ] Every K4 message and every A1 failure looked at; a mechanism found is added to PROTOCOL.md as a dated amendment with its evidence, or the code is fixed
+- [ ] `itchbook dump` for the ranked symbols
+- [ ] martinobdl/ITCH built at its pinned commit, build command recorded; `scripts/martinobdl.sh`; one symbol, then all ranked symbols (DATA.md)
+- [ ] MeatPy 0.5.0 in a virtual environment with hashes; `tools/meatpy_dump.py` with the rules of PROTOCOL.md section 5.2; one symbol, then all ranked symbols
+- [ ] `tools/compare.py`: alignment, classes Agree, R2 and R1, the `%g` formatting (checked against martinobdl/ITCH on a synthetic file of prices up to 200,000.0000), high-priced rows, mechanism rules
+- [ ] R-b on the development file; every disagreement fixed in the code or written as an R2 mechanism in PROTOCOL.md section 5.6
+- [ ] K3 classification from the references' rows; R-a classified after R-b
+- [ ] Reference outputs, the decompressed copy and MeatPy's intermediate file deleted
+
+## M4 Development file: performance and freeze
+- [ ] Distribution of each update's distance from the best price, in levels
+- [ ] `itchbook bench` with the modes, timer and histogram of PROTOCOL.md section 6
+- [ ] `scripts/precheck.sh` and `scripts/precheck.ps1` (PROTOCOL.md section 6.6)
+- [ ] Microbenchmarks of decoding, index and the three level structures
+- [ ] In one slot: the comparisons of D005, D006 and D009; choices written into PROTOCOL.md section 6.8 and DECISIONS.md
+- [ ] Fetch the final file into `ITCH_FINAL` (allowed before the freeze; only its compressed bytes are read); its size, MD5, SHA-256 and first-MiB SHA-256 recorded; the fingerprint committed for the guard
+- [ ] PROTOCOL.md read through once more; annotated tag `protocol-freeze` on the commit of `main` that holds the frozen set; tag pushed
+
+## M5 Final file
+- [ ] Correctness run: C1 to C6, R-a, ranking, peak live orders; run log committed
+- [ ] R-b: `itchbook inflate`, dump, martinobdl/ITCH, MeatPy, comparison; R-a classified; run log committed
+- [ ] Benchmark slot: `inflate`, `decode`, `handler` and `latency` in both builds
+- [ ] Reference outputs, the decompressed copy and MeatPy's intermediate file deleted
+
+## M6 Results
+- [ ] `docs/BENCHMARKS.md`: machine, method, results, every run of the run log, limits
+- [ ] README: summary, results with their machine, how to run, limits
+- [ ] DATA.md: hashes, message counts, uncompressed sizes
+
+## Later, optional
+- Two handler threads sharded by stock locate code, kept only if the latency distribution improves (D011)
+- A MoldUDP64 layer with injected loss, reordering and duplicates, and a simulated retransmission server (D014)

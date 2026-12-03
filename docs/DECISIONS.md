@@ -1,0 +1,129 @@
+# Technical Decision Log
+
+Format: ID, date, decision, rationale, alternatives. Append new decisions at the end; change an old one only by an update line under it.
+
+## D001 C++20, built with GCC 13.3 and checked with Clang 18
+- Date: 2026-12-03
+- Decision: The code is C++20 without modules. The laptop builds with GCC 13.3.0 in WSL2 Ubuntu 24.04; CI builds with GCC 13.3.0 and Clang 18.1.3, the versions on GitHub's `ubuntu-24.04` image 20261122.23.1
+- Rationale: The features used here (`std::span`, `std::bit_cast`, concepts, designated initialisers) are all in C++20, and GCC 13.3.0 is the compiler the laptop has. Two compilers catch code that only one accepts, and Clang brings libFuzzer (D019)
+- Alternatives: C++23 (it would add `std::byteswap` and `std::expected`; a compiler builtin swaps bytes as well, and errors here stop the run instead of being returned); C++17 (no `std::span`, no concepts)
+
+## D002 One sample day: Nasdaq BX for development, Nasdaq for the result
+- Date: 2026-12-03
+- Decision: The input is 2019-12-30 from Nasdaq's public sample directory: `20191230.BX_ITCH_50.gz` (390,561,039 bytes) for development and `12302019.NASDAQ_ITCH50.gz` (3,524,013,057 bytes) for the result (DATA.md)
+- Rationale: Both are exchange binary files with every displayed order of every symbol, need no account and cost nothing. The Nasdaq file is the smallest of the main market's ITCH 5.0 files in the directory, the dated `*NASDAQ_ITCH50.gz`, `S*-v50.txt.gz` and `itch50_*.gz` files (the directory also lists a `tvagg.gz` of undocumented content); the BX file of the same day uses the same message layout and is about a ninth of its size, so the code can be developed on real data without looking at the final file
+- Alternatives: a normalised commercial feed (the exchange's binary format would not be decoded, and an account and licence would be needed); LOBSTER's rebuilt books (its trial and sample terms forbid publishing statistics derived from the data); synthetic messages only (no check against a real book)
+
+## D003 Correctness is checked against references written elsewhere, by criteria fixed first
+- Date: 2026-12-03
+- Decision: Two checks, both defined in PROTOCOL.md and frozen before the final file is decoded. R-a: every execution message must name a live order with enough shares, and every Order Executed (`E`) message must hit the best price of its side, except in the classes K1 to K3 that PROTOCOL.md section 4 defines and reports. R-b: after every book message of up to ten symbols, the top five levels are compared with two open-source implementations run on the same file, martinobdl/ITCH (C++) and MeatPy (Python); no row may agree with neither, and a row that agrees with only one must fit a mechanism frozen in advance (PROTOCOL.md section 5)
+- Rationale: R-a uses the exchange's own matching as the reference and needs nothing but the file. R-b uses two implementations written independently of this one and of each other; agreement of three is evidence that the specification was read the same way three times, and a disagreement is settled by the specification's text. Fixing the criteria first keeps results from shaping the test that judges them
+- Alternatives: closing prices from a public source (they test the date and the price scale, not the book); a vendor's books for the same day (the vendor's terms or an account stand in the way); R-a alone (it says nothing about levels below the best price or about sizes)
+
+## D004 Prices and sizes stay integers
+- Date: 2026-12-03
+- Decision: Prices keep the file's form, a 32-bit integer with four implied decimals; shares are 32-bit integers and level totals 64-bit. The C++ code uses no floating point, output included. The one exception in the repository is `tools/compare.py`, which formats this book's prices as martinobdl/ITCH prints its `double` prices, only to compare text with text (PROTOCOL.md section 5.5)
+- Rationale: The specification defines Price (4) fields as fixed-point integers with at most 200,000.0000, which fits in 32 bits. Levels must compare equal exactly, and a total of 32-bit shares can exceed 32 bits. Reproducing a `double` printed to six significant digits needs the same double division, so the exception stays in the comparison script and never reaches the book
+- Alternatives: `double` (inexact sums and comparisons); 64-bit prices (twice the bytes per order and level, for values that fit in 32 bits)
+
+## D005 Fixed-offset decoding with a length table
+- Date: 2026-12-03
+- Decision: A 256-entry table gives each type's length; a frame whose length differs, or whose type has no entry, stops the run with its offset. Fields are read at the specification's offsets by `memcpy` into an integer and a byte swap. A second variant reads through a packed struct; the two are compared in `decode` mode on the development file and in microbenchmarks. The packed struct replaces `memcpy` only if it is faster by the rule of PROTOCOL.md section 6.8, which records the choice at the freeze
+- Rationale: Every ITCH 5.0 message has a fixed length per type, so one table lookup validates the frame before any field is read, and a malformed frame cannot read into the next. `memcpy` is defined behaviour for unaligned reads; a packed struct relies on a compiler extension
+- Alternatives: a decoder generated from a schema (the specification gives its layouts as tables in a PDF, so the schema would be written here by hand first, and generation adds a build step); virtual dispatch per message type (an indirect call per message)
+
+## D006 Streaming decompression through zlib's API, linked against zlib-ng
+- Date: 2026-12-03
+- Decision: The `.gz` file is read with zlib's streaming API into 1 MiB blocks; frames cut by a block boundary are carried into the next block. A gzip file may consist of several members (RFC 1952, section 2.2), so the reader starts a new member whenever input remains after one ends. The default library is zlib-ng 2.3.3 built in zlib-compatible mode. Before the freeze the same code linked against zlib 1.4 is measured on the development file in `inflate` mode; zlib replaces zlib-ng only if it is faster and the ranges over rounds do not overlap (PROTOCOL.md section 6.8), and the choice is written into PROTOCOL.md at the freeze
+- Rationale: The final file is 3.5 GB compressed and larger decompressed; read as a stream, it needs a few megabytes of buffers instead. zlib-ng's inflate copies with SSE2, SSSE3 and AVX2 (its README). One API keeps the comparison a link-time switch
+- Alternatives: libdeflate ("There is currently no support for streaming", its README, so the whole output would have to fit in memory); decompressing to disk first (the uncompressed size again on disk, and the end-to-end time would leave out decompression); a `gzip -dc` pipe (a second process and a copy through the kernel)
+
+## D007 Orders in a pool, found through an open-addressing index
+- Date: 2026-12-03
+- Decision: Orders live in a preallocated array with a free list; slots never move, so queues link them by slot number. An open-addressing index with linear probing, Fibonacci hashing and backward-shift deletion maps the 64-bit order reference to its slot. Both have a fixed capacity per run. The correctness run uses a pool of 8,388,608 orders and an index of 16,777,216 slots (512 MiB together) and records the peak of live orders; timed runs size both from that peak. Exceeding a capacity stops the run
+- Rationale: The specification makes order references day-unique, and every modify message carries one, so a lookup by reference is on the path of most messages. CppTrader's README reports a peak of 1,647,972 live orders on the Nasdaq file of 2017-01-30; for a peak of that size, a pool of 2,097,152 orders of 32 bytes and an index of 4,194,304 slots of 16 bytes take 128 MiB, with the index under 40% full. A fixed capacity keeps growth pauses out of the latency tail
+- Alternatives: `std::unordered_map` (one allocation per order and a pointer chase per lookup); an array indexed by the reference itself, as CppTrader's optimised market manager does with 300,000,000 entries (9.6 GB at 32 bytes per order, close to all the memory WSL has on this laptop); an index that grows at run time (pauses whenever it doubles)
+
+## D008 Books indexed by stock locate code
+- Date: 2026-12-03
+- Decision: Books sit in an array of 65,536 entries indexed by the two-byte stock locate code of each message
+- Rationale: The specification calls the code a low integer for array lookup, assigned from 1 each day and fixed for the day, and puts it at the same offset in every message. One indexed load replaces a symbol lookup
+- Alternatives: a map from symbol to book (a lookup per message, and the symbol is not in most messages)
+
+## D009 Price levels: three structures, chosen on the development file
+- Date: 2026-12-03
+- Decision: Three level structures share one interface and one test suite: `std::map` as a baseline; a sorted array with the best price at the end; an array indexed by price ticks from a base that moves when prices leave its range. Before choosing, the development file gives the distribution of each update's distance from the best price in levels. The default is the structure with the highest median handler throughput on the development file; if its range overlaps another's, the one of those two with the lower median p99 per message (PROTOCOL.md section 6.8). The choice is written into PROTOCOL.md section 6.8 and recorded here before the freeze
+- Rationale: Which structure wins depends on where updates land and how deep books grow, which only real flow shows. Published figures do not settle the depth: on the same file of 2017-01-30, CppTrader's README gives 2,422 as the most levels in one book for its plain market manager and 38 for its optimised one, which counts them in a different place. The distance distribution measured in M4 decides instead
+- Alternatives: choosing by microbenchmarks on synthetic flow only (the flow decides the answer); a hand-written balanced tree (the baseline `std::map` already is one)
+
+## D010 Each level keeps its orders in arrival order
+- Date: 2026-12-03
+- Decision: A level holds a queue of its orders, linked through the pool, in the order they were added. A replaced order goes to the tail under its new reference
+- Rationale: An order-level book has each order's place in its queue. The queue gives A3 of PROTOCOL.md and makes time priority readable; it costs two 4-byte links per order
+- Alternatives: counts per level only, as CppTrader's optimised manager keeps (faster, but it no longer knows the order of the queue)
+
+## D011 One thread
+- Date: 2026-12-03
+- Decision: Decompression, decoding and the books run on one thread, without locks
+- Rationale: The file is one ordered stream, and messages of one symbol must be applied in order. A second thread would split the stream by stock locate code and pass messages through a queue; whether that lowers latency is a measurement for later, after the single thread is measured
+- Alternatives: sharding by stock locate code over two threads (listed in TASKS.md as optional); a decompression thread feeding the handler (the handler's own time is already measured apart from decompression, PROTOCOL.md section 6.3)
+
+## D012 No allocation after start
+- Date: 2026-12-03
+- Decision: Pools, index, books and buffers are allocated at start. A test counts calls to the global allocation functions during a synthetic day and requires zero after the start
+- Rationale: An allocation on the path of a message shows up in the latency tail and makes runs depend on the allocator's state
+- Alternatives: allocate on demand and pool later (the tail would be measured before the fix)
+
+## D013 How time is measured
+- Date: 2026-12-03
+- Decision: Google Benchmark v1.10.0 for microbenchmarks; whole-day runs for throughput; the time stamp counter around each message for latency, with its own cost reported; rounds, alternation and validity as in PROTOCOL.md section 6. Hardware counters are reported only if M0 finds that the WSL2 virtual machine gives this process any
+- Rationale: A microbenchmark isolates one operation; a whole day includes cache misses on real flow. Hardware counters are read through the `perf_event_open` system call; whether a WSL2 virtual machine exposes the processor's counters to it is not known here, so M0 tries one counter and records the answer
+- Alternatives: `clock_gettime(CLOCK_MONOTONIC)` per message (kept as the fallback of PROTOCOL.md section 6.4; its cost per read is measured beside the counter's in M0); sampling every Nth message (the tail would come from fewer samples)
+
+## D014 A complete file; no gap recovery
+- Date: 2026-12-03
+- Decision: The handler assumes the file holds the whole session from its first message. PROTOCOL.md C3 checks that the file starts and ends as a whole session does; a message missing in the middle cannot be detected, since BinaryFILE carries no sequence numbers. There is no snapshot synchronisation and no MoldUDP64 layer
+- Rationale: A file has no sequence gaps to recover. A gap layer would be tested only on gaps injected here, which shows the recovery logic and nothing about the file
+- Alternatives: a MoldUDP64 layer with injected loss, reordering and duplicates and a simulated retransmission server (a later option, listed in TASKS.md)
+
+## D015 The book holds displayed orders only
+- Date: 2026-12-03
+- Decision: Only orders added by `A`, `F` and `U` are on the book. Trade (`P`), Cross Trade (`Q`) and Broken Trade (`B`) messages are counted and change nothing
+- Rationale: The specification sends no Add Order for non-displayed orders and reports their matches with Trade messages, which "do not affect the book"; Broken Trade messages have no impact on it either
+- Alternatives: estimating hidden liquidity from Trade messages (a model, not the exchange's book)
+
+## D016 Development file first; the final file after the freeze
+- Date: 2026-12-03
+- Decision: Everything is developed on the BX file. Before the final file is decompressed or decoded, an annotated tag `protocol-freeze` is pushed on a commit of `main` that holds the frozen set: PROTOCOL.md, SPEC.md sections 4 and 7, the code that produces the checks, and the choices of D005, D006 and D009. `itchbook` refuses the final file unless it was built from a clean tree whose commit contains the tag. Every run on the final file goes into a committed run log and is published; the verdict is the first complete run after the freeze. Afterwards the frozen set changes only to fix a defect, as a dated amendment, and a rerun is reported beside the first run (PROTOCOL.md section 1)
+- Rationale: Criteria, exception classes and mechanisms chosen after seeing the final file's results could be fitted to them. A rule in a document does not stop an accidental decode; the guard does. Taking the first complete run, and publishing every run, leaves no room to rerun until a criterion is met
+- Alternatives: developing on the final file (no result on it could then be called a test); a tag that is not pushed (it can be moved without anyone seeing it); the last valid run as the verdict (reruns could be repeated until the criteria pass)
+
+## D017 No data in the repository
+- Date: 2026-12-03
+- Decision: The repository holds code, synthetic messages, counts, timings, agreement rates and input hashes, never messages or rows derived from them; reference outputs are deleted after comparison (DATA.md)
+- Rationale: The sample directory states no terms of use
+- Alternatives: publishing per-symbol samples or plots of rebuilt books (row-level derived data)
+
+## D018 CMake with dependencies pinned by commit
+- Date: 2026-12-03
+- Decision: CMake 3.28 or newer: the laptop uses the official CMake 4.5.1 binary, checked against its published SHA-256, in a user directory; CI uses the image's CMake 3.31.6. FetchContent pins every dependency by full commit hash: GoogleTest v1.18.0 (`063de7e9578f82b369302001269680b4b1553359`), Google Benchmark v1.10.0 (`a6b4a9f00b36c19af9997d68a1cf6e0b5b3d032c`), zlib-ng 2.3.3 (`12731092979c6d07f42da27da673a9f6c7b13586`) and, for the comparison of D006, zlib 1.4 (`99623ef7097352da7993ba614161fd6a311e046e`). Each tool and library is the newest release on 2026-12-03
+- Rationale: A commit hash names the content; a tag can be moved. The laptop has no CMake and no root access, and the official binary needs neither. One rule for versions, the newest release on one date, leaves no version to justify case by case
+- Alternatives: system packages (need root on the laptop, and versions differ between machines); git submodules (the same pins with more steps); a package manager such as vcpkg or Conan (another tool to pin for four dependencies)
+
+## D019 CI on synthetic messages
+- Date: 2026-12-03
+- Decision: GitHub Actions on `ubuntu-24.04`, named explicitly because GitHub has announced that `ubuntu-latest` will use Ubuntu 26.04 from November 2026. Jobs: GCC 13 and Clang 18, each in Debug with AddressSanitizer and UndefinedBehaviorSanitizer and in Release; the libFuzzer target for 60 s on Clang; `clang-format` 23.1.5 and `ruff` 0.17.6 from PyPI, run through `pipx` in CI and through `uvx` on the laptop, the same versions on both. Actions are pinned by full commit hash. CI never sees the data files
+- Rationale: The data cannot be given to a third party (D017), so CI tests what can be built from the specification. One version of each checker on both sides keeps their results from disagreeing
+- Alternatives: `ubuntu-latest` (the compilers would change under the project); the image's `clang-format` 18.1.3 (the laptop has no Clang)
+
+## D020 The reference implementations run as published
+- Date: 2026-12-03
+- Decision: martinobdl/ITCH at commit `2c3ab0305ab51788ce3283d176e13d6b2910e62b`, built with its Makefile, its binary run by `scripts/martinobdl.sh` on the decompressed copy that `itchbook inflate` writes; MeatPy 0.5.0 from PyPI with hashes, driven by `tools/meatpy_dump.py` through its public classes, writing a row for every book message even when MeatPy raised on it (PROTOCOL.md section 5.2). Their source is not changed. martinobdl's wrapper script is not used, because it requests the stock locate list from the data host
+- Rationale: A reference changed here would no longer be independent. The scripts only feed the files in and write rows out
+- Alternatives: porting them into this repository (their code would become this project's code); CppTrader as a third reference (its README publishes throughput, not book states, and its optimised manager's 300,000,000-entry order array is D007's rejected alternative)
+
+## D021 MIT licence
+- Date: 2026-12-03
+- Decision: The code is released under the MIT licence
+- Rationale: Permissive, and compatible with the licences of the dependencies: BSD-3-Clause (GoogleTest), Apache-2.0 (Google Benchmark) and zlib (zlib-ng)
+- Alternatives: Apache-2.0 (adds a patent grant and a NOTICE convention the project does not need)

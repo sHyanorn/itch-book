@@ -1,0 +1,43 @@
+# CLAUDE.md
+
+This repository is a C++20 handler for Nasdaq TotalView-ITCH 5.0: it rebuilds the order-level book of every symbol from one sample trading day, checks the book against references written elsewhere, and measures it. A result counts only if it can be checked.
+
+## Read before starting
+
+1. `docs/SPEC.md`: scope, input format, architecture; it takes precedence in any conflict
+2. `docs/PROTOCOL.md`: the criteria, the freeze and the benchmark method
+3. `docs/TASKS.md`: start from the first unchecked item
+4. `docs/DECISIONS.md`: decisions already made; to change one, give the reason and add an update line under it
+5. `docs/DATA.md`: which files are used and what may be committed
+
+## Working practices
+
+- Write a plan before starting each milestone
+- Commit after each completed task, in English, with Conventional Commits: a short subject and at most a brief body saying what changed and why
+- Check off finished tasks in TASKS.md; append new decisions to DECISIONS.md
+- Everything committed (code, comments, docs, commit messages) is in English and concise
+
+## Common commands
+
+To be created in M0:
+
+```bash
+cmake --preset debug-asan && cmake --build --preset debug-asan && ctest --preset debug-asan
+cmake --preset native && cmake --build --preset native
+build/native/itchbook check "$ITCH_DATA/20191230.BX_ITCH_50.gz"
+uvx clang-format==23.1.5 --dry-run --Werror $(git ls-files '*.cpp' '*.hpp')
+uvx ruff==0.17.6 check tools
+```
+
+## Hard rules
+
+- Never commit data: no `.gz` files, no decoded messages, no rows from `itchbook dump` or from the reference implementations. `.gitignore` covers `*.gz`, `*.csv` and `data/`
+- The final file `12302019.NASDAQ_ITCH50.gz` stays in `ITCH_FINAL` and is never decompressed or decoded before the annotated tag `protocol-freeze` is pushed. Do not weaken or bypass the guard in `itchbook` and `tools/meatpy_dump.py` that enforces this
+- After the tag, the frozen set of PROTOCOL.md section 1.2 (PROTOCOL.md, SPEC.md sections 4 and 7, `src/`, `include/`, `tools/`, `scripts/`, CMake files) changes only to fix a defect, entered in PROTOCOL.md section 8. Every run on the final file is appended to `bench-results/final/runs.jsonl` and committed
+- Prices are integers with four implied decimals and shares are integers; the C++ code uses no floating point. The only exception is the price formatting in `tools/compare.py` (PROTOCOL.md section 5.5)
+- A frame with an unknown type or a wrong length stops the run with its offset, type, and expected and actual length; nothing is skipped silently
+- The handler allocates no memory after start, and a test shows it
+- The reference implementations run as published: their code is neither changed nor copied into this repository
+- Every published timing comes from a run made as PROTOCOL.md section 6 says; every run, valid or not, is kept in `bench-results/`
+- A change made for speed comes with before and after figures measured by the same rules
+- Dependencies and CI actions are pinned by full commit hash

@@ -1,0 +1,164 @@
+# itch-book Specification
+
+Sections 4 and 7 belong to the frozen set of PROTOCOL.md section 1.2: after the tag `protocol-freeze` they change only by a defect fix entered in PROTOCOL.md section 8.
+
+## 1. Summary
+
+A C++20 handler for Nasdaq TotalView-ITCH 5.0. It decodes one full trading day of the exchange's binary messages, rebuilds the order-level book of every symbol, checks that book against the exchange's own executions and against two open-source implementations run on the same file, and measures throughput and per-message latency on one laptop.
+
+## 2. What it shows
+
+| Question | How it is answered |
+|---|---|
+| Is every message decoded as the specification defines it? | A length table per message type, checked on every message; completeness checks on the whole file (PROTOCOL.md section 3, C1 to C6); golden messages built byte by byte from the specification; fuzzing |
+| Is the rebuilt book the exchange's book? | R-a: every execution message must name a live order with enough shares, and every Order Executed (`E`) message must hit the best price of its side, except in classes K1 to K3 that PROTOCOL.md section 4 defines and reports. R-b: after every book message of up to ten symbols, the top five levels are compared with two independent implementations; a row that agrees with only one of them must fit a mechanism frozen in advance, and none may agree with neither (PROTOCOL.md section 5) |
+| How fast is it? | Messages per second for decompression, decoding, and decoding with the book, and end to end; the distribution of the time per message, by message type (PROTOCOL.md section 6) |
+| Which price-level structure suits real order flow? | Three structures measured on the development file (DECISIONS.md, D009) |
+
+## 3. Scope
+
+### Does
+
+- Reads a gzip-compressed BinaryFILE of ITCH 5.0 messages as a stream, without decompressing it to disk, across any number of gzip members.
+- Decodes all 22 message types of the TotalView-ITCH 5.0 revision of May 3, 2018 (section 4).
+- Keeps every displayed order of every symbol: reference number, side, price, shares, and its place in the queue of its price level.
+- Applies Add, Executed, Executed With Price, Cancel, Delete and Replace messages to the book; tracks system events, trading states and the symbol directory.
+- Counts the checks of PROTOCOL.md and writes them as JSON.
+- Writes the top N levels of chosen symbols after each of their book messages, for the comparison of R-b.
+- Times decompression, decoding, the book and each message.
+- Refuses the final file unless it was built from a commit that contains the tag `protocol-freeze`, and logs every run on that file (PROTOCOL.md sections 1.4 and 1.5).
+
+### Does not
+
+- Receive a live feed, or read MoldUDP64, SoupBinTCP or packet captures. Recovery from sequence gaps is not built (DECISIONS.md, D014). BinaryFILE carries no sequence numbers, so a message missing in the middle of a file cannot be detected; PROTOCOL.md C3 checks that the file starts and ends as a whole session does.
+- Show non-displayed orders, among them the non-displayed part of orders with reserve size (SEC Release No. 34-74558, note 11). The specification sends no Add Order for non-displayed orders and reports their matches with Trade messages, which are counted and do not change the book (section 7).
+- Decode the Direct Listing with Capital Raise message, added to the specification on April 28, 2023; the file of 2019-12-30 predates it. Any type outside section 4 stops the run.
+- Use more than one thread for the handler (DECISIONS.md, D011).
+- Match orders. The book follows the exchange's reports; it never decides a trade.
+
+## 4. Input
+
+A file is a sequence of frames: a two-byte big-endian payload length, then the payload. A payload of length zero ends the session (BinaryFILE 1.00). Each other payload is one ITCH message whose first byte is its type. All integers are big-endian and unsigned; Price (4) fields are integers with four implied decimals and at most 200,000.0000; timestamps are nanoseconds since midnight (TotalView-ITCH 5.0, section 3) and take six bytes in every message (the tables of section 4 of the specification).
+
+| Type | Message | Bytes | Effect here |
+|---|---|---|---|
+| `S` | System Event | 12 | Session state: start and end of messages, of system hours and of market hours |
+| `R` | Stock Directory | 39 | Maps the stock locate code to the symbol |
+| `H` | Stock Trading Action | 25 | Trading state of the symbol: halted, paused, quotation only, trading |
+| `Y` | Reg SHO Short Sale Price Test | 20 | Counted |
+| `L` | Market Participant Position | 26 | Counted |
+| `V` | MWCB Decline Level | 35 | Counted |
+| `W` | MWCB Status | 12 | Counted |
+| `K` | IPO Quoting Period Update | 28 | Counted |
+| `J` | LULD Auction Collar | 35 | Counted |
+| `h` | Operational Halt | 21 | Operational state of the symbol on the market named in the message |
+| `A` | Add Order | 36 | Adds an order |
+| `F` | Add Order with MPID | 40 | Adds an order |
+| `E` | Order Executed | 31 | Removes executed shares from an order |
+| `C` | Order Executed With Price | 36 | Removes executed shares from an order |
+| `X` | Order Cancel | 23 | Removes canceled shares from an order |
+| `D` | Order Delete | 19 | Removes an order |
+| `U` | Order Replace | 35 | Removes an order and adds its replacement under a new reference |
+| `P` | Trade (non-cross) | 44 | Counted; no effect on the book |
+| `Q` | Cross Trade | 40 | Counted; no effect on the book |
+| `B` | Broken Trade | 19 | Counted; no effect on the book |
+| `I` | NOII | 50 | Counted |
+| `N` | Retail Price Improvement Indicator | 20 | Counted |
+
+A payload whose length differs from the table for its type, or whose type is not in the table, stops the run with the file offset, the type, and the expected and actual lengths.
+
+## 5. Architecture
+
+```text
+.gz file → inflate (1 MiB blocks) → framer → decoder → handler → checks, digests, dumps
+                                                         │
+                                       per stock locate: book (two sides of price levels)
+                                       shared: order index → order pool
+```
+
+- **Inflate** reads the file through zlib's streaming API into 1 MiB blocks, linked against the library chosen on the development file: zlib-ng unless zlib is faster (DECISIONS.md, D006; PROTOCOL.md section 6.8). A frame cut by a block boundary is carried into the next block.
+- **Framer and decoder** check each frame's length against the table and read fields at fixed offsets (D005).
+- **Handler** routes each message by its stock locate code, an index from 1 that the specification provides for array lookup, to that symbol's book (D008), and updates the order index and pool (D007).
+- **Checks** count what PROTOCOL.md defines. **Digests** fold the state of all books at fixed points, so that every timed run can be checked against the correctness run. **Dumps** write rows for R-b.
+- One thread runs all of it (D011). The handler allocates no memory after start (D012).
+
+## 6. Data structures
+
+```text
+OrderIndex   open addressing: order reference (u64) → pool slot (u32)        D007
+OrderPool    array of Order, free list; capacity fixed at start              D007
+Order        ref u64 | price u32 | shares u32 | locate u16 | side u8 | prev u32 | next u32
+Book[locate] bids, asks: price levels                                        D008, D009
+Level        price u32 | total shares u64 | order count u32 | head u32 | tail u32
+```
+
+- Prices stay in the integer form of the file, four implied decimals, from decoding to output. The C++ code uses no floating point (D004); the one exception in the repository is the text formatting in `tools/compare.py` that reproduces martinobdl/ITCH's output (PROTOCOL.md section 5.5).
+- A level's orders form a queue through `prev` and `next` in the pool, in the order they were added, so the book holds each order's place.
+- The price-level structure behind `bids` and `asks` is chosen from three candidates by measurement on the development file (D009): an ordered map, a sorted array with the best price at the end, and an array indexed by price around a moving base.
+
+## 7. Book rules
+
+| Message | Rule |
+|---|---|
+| `A`, `F` | Add the order at the tail of the queue of its side and price. Its reference must not belong to a live order |
+| `E`, `C` | Subtract the executed shares; remove the order when its shares reach zero. The order's price is the price on the book; `C` also carries an execution price, which is counted and does not move the order. A partial execution keeps the order's place in its queue |
+| `X` | Subtract the canceled shares; remove the order when its shares reach zero. The order keeps its place in its queue |
+| `D` | Remove the order |
+| `U` | Remove the original order; add the new reference with the new price and shares, the original's side and symbol, at the tail of its queue |
+| `P`, `Q`, `B` | No change. The specification says Trade messages do not affect the book and Broken Trade messages have no impact on it |
+
+A live order is one added by `A`, `F` or as the new reference of `U` and not yet removed; its shares are its remaining displayed shares. The specification's own wording: modify messages are cumulative, and an order whose displayed shares reach zero "is dead and should be removed from the book" (TotalView-ITCH 5.0, section 4.4).
+
+A message that fails a check of PROTOCOL.md A1 leaves the book unchanged; for a `U`, the original order stays and the new one is not added.
+
+## 8. Invariants
+
+Checked by `Book::check_invariants()` in tests and at the system events of every correctness run:
+
+- A level's total shares equal the sum of its orders' shares, and its order count equals the length of its queue.
+- Every live order is in exactly one queue: that of its symbol, side and price. No level is empty.
+- The index and the pool hold the same set of live orders.
+- Live orders equal orders added minus orders removed.
+
+An uncrossed book is not among them. The specification says Market Hours orders become available for execution only at System Event `Q` (section 4.1), and a symbol can be in a quotation-only period (state `Q` of the Stock Trading Action, section 4.2.2); in both, displayed orders can rest without being matched, so the book is not assumed uncrossed. PROTOCOL.md section 4.3 says how executions on a crossed or locked book are classified.
+
+## 9. Command line
+
+| Command | Output |
+|---|---|
+| `itchbook check FILE` | JSON: message counts by type and by symbol, the symbol ranking of R-b, checks C1 to C6, A1 to A3 with K1 to K4 by symbol, `C` messages by Printable flag and best price, peak live orders, digests, input bytes |
+| `itchbook dump FILE --symbols S1,S2 --depth 5 --out DIR` | One CSV per symbol: a row after each book message of that symbol, with the top levels of both sides |
+| `itchbook inflate FILE --out PATH` | The decompressed stream, for martinobdl/ITCH |
+| `itchbook bench FILE --mode inflate\|decode\|handler\|latency\|handler-memory` | JSON: timings, rounds, build and machine description, digests |
+
+Every command applies the guard of PROTOCOL.md section 1.4 and, on the final file, writes the run log of section 1.5. Scripts in `tools/` and `scripts/` build and run the reference implementations and compare their rows with `dump` (PROTOCOL.md section 5).
+
+## 10. Correctness and performance
+
+PROTOCOL.md fixes, before any result on the final file, what counts as agreement for R-a and R-b, which exceptions are allowed, how the benchmarks run and what invalidates a run.
+
+Targets on the final file, `native` build (PROTOCOL.md section 6.9):
+
+- Handler throughput, decode and book of all symbols: at least 10 million messages per second, median of the rounds.
+- Handler time per message: p99 at most 1 µs over all messages, median of the rounds.
+
+Each is reported as met, not met or not run. Published figures from other machines are context, not comparisons.
+
+## 11. Testing
+
+- Golden messages: one of every type in section 4, built byte by byte from the specification's offsets, decoded field by field.
+- Framing: frames cut at every byte position across a block boundary; a file of several gzip members; a damaged gzip trailer; a truncated file; a zero-length message; an unknown type; a wrong length.
+- Book: table-driven scenarios for every rule in section 7; the three level structures share one typed test suite.
+- Property test: random valid message flows checked after every message against a plain model (a map of orders), with the invariants of section 8.
+- Fuzzing: a libFuzzer target feeds arbitrary bytes through framer, decoder and handler; no crash, no sanitizer report, invariants hold.
+- Guard and run log: with the final file's fingerprint replaced by that of a synthetic file, a build without the tag refuses it, and a run on it writes start and end lines.
+- Sanitizers: AddressSanitizer and UndefinedBehaviorSanitizer on the debug builds.
+- No allocation after start: a test counts allocations during a synthetic day.
+- CI runs only synthetic messages (DATA.md).
+
+## 12. Deliverables
+
+- The library and `itchbook`, built with CMake.
+- `docs/PROTOCOL.md`, frozen before the final file is decoded; `docs/BENCHMARKS.md` with the results; `docs/DECISIONS.md`.
+- `bench-results/` with the JSON of every run, valid or not, and `bench-results/final/runs.jsonl`.
+- README: summary, results with their machine, how to run, limits.
