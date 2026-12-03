@@ -133,6 +133,26 @@ TEST(Check, C2FailsOnAStreamEndingInsideAFrame) {
   EXPECT_EQ(r.overall(), Status::kNotMet);
 }
 
+TEST(Check, C2FailsOnAnEmptyFile) {
+  TempFile f(Bytes{});
+  const CheckResult r = run_check(f.path());
+  EXPECT_EQ(r.c2, Status::kNotMet);
+  EXPECT_EQ(r.overall(), Status::kNotMet);
+  EXPECT_EQ(check_report(r, "x").find("ranking"), std::string::npos);
+}
+
+TEST(Check, C1IsCheckedOnTheBytesBeforeADamagedTrailer) {
+  Stream s;
+  s.system_event('O').directory(1, "S1");
+  s.frame(Bytes(48, 'O'));  // breaks C1 in the same 1 MiB block as the damaged trailer
+  Bytes gz = gzip(s.bytes);
+  gz[gz.size() - 6] ^= 0xFF;
+  TempFile f(gz);
+  const CheckResult r = run_check(f.path());
+  EXPECT_EQ(r.c1, Status::kNotMet);
+  EXPECT_EQ(r.c2, Status::kNotRun);
+}
+
 TEST(Check, C2FailsOnADamagedMember) {
   Bytes gz = gzip(Stream::session(body()).bytes, 2);
   gz[gz.size() - 6] ^= 0xFF;  // the last member's CRC-32

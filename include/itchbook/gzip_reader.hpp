@@ -28,19 +28,22 @@ class GzipReader {
   GzipReader& operator=(const GzipReader&) = delete;
 
   // Writes up to cap bytes to out and returns how many. Fewer than cap only at the end of the
-  // input, after the last member's trailer was checked. Throws GzipError on damaged input.
+  // input, after the last member's trailer was checked, or when damaged input follows: then the
+  // bytes before the damage are returned and the next call throws GzipError.
   std::size_t read(std::uint8_t* out, std::size_t cap);
 
   std::uint64_t members() const noexcept { return members_; }
   std::uint64_t compressed_bytes() const noexcept { return compressed_bytes_; }
 
  private:
+  void fill();  // decompresses into the stream's output window until it is full or input ends
   struct Stream;
   std::FILE* file_;
   std::unique_ptr<Stream> stream_;
   std::vector<std::uint8_t> input_;
   bool eof_ = false;
   bool in_member_ = false;
+  std::string pending_error_;
   std::uint64_t members_ = 0;
   std::uint64_t compressed_bytes_ = 0;
 };

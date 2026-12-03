@@ -63,6 +63,7 @@ CheckResult run_check(const std::string& path) {
       r.completeness.on_frame(off, p, len);
     })) {
     }
+    if (gz.members() == 0) throw GzipError("no gzip member in the input");
     r.c1 = Status::kMet;
     r.c2 = Status::kMet;
     r.c3 = r.completeness.c3_met() ? Status::kMet : Status::kNotMet;
@@ -160,6 +161,7 @@ std::string check_report(const CheckResult& r, const std::string& path) {
   }
   j.end_array();
 
+  if (!done) return j.end_object().str();  // no ranking from part of a file
   const Ranking ranking = rank_symbols(c.book_messages);
   j.begin_object("ranking").value("n", ranking.n).begin_array("compared");
   for (const auto& x : ranking.compared) {

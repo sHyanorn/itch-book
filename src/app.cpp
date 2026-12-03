@@ -95,6 +95,11 @@ int run_app(const std::vector<std::string>& args, const AppContext& ctx) {
   }
   try {
     const bool final_file = enforce_guard(a->file, ctx.final_file, ctx.build);
+    if (final_file && !a->out) {
+      // The run log records the SHA-256 of every output, so the report must go to a file.
+      std::fputs("itchbook: on the final file, check needs --out PATH\n", stderr);
+      return 2;
+    }
     std::optional<RunLog> log;
     if (final_file) {
       std::vector<std::string> command{"itchbook"};

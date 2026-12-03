@@ -31,9 +31,23 @@ GzipReader::~GzipReader() {
 }
 
 std::size_t GzipReader::read(std::uint8_t* out, std::size_t cap) {
+  if (!pending_error_.empty()) throw GzipError(pending_error_);
   z_stream& z = stream_->z;
   z.next_out = out;
   z.avail_out = static_cast<uInt>(cap);
+  try {
+    fill();
+  } catch (const GzipError& e) {
+    // Hand out what was decompressed before the error, so that the frames in it are checked
+    // (C1) before the damage is reported; the next call raises the error.
+    if (z.avail_out == cap) throw;
+    pending_error_ = e.what();
+  }
+  return cap - z.avail_out;
+}
+
+void GzipReader::fill() {
+  z_stream& z = stream_->z;
   while (z.avail_out > 0) {
     if (z.avail_in == 0 && !eof_) {
       const std::size_t n = std::fread(input_.data(), 1, input_.size(), file_);
@@ -62,7 +76,6 @@ std::size_t GzipReader::read(std::uint8_t* out, std::size_t cap) {
                       (z.msg != nullptr ? z.msg : "inflate error " + std::to_string(rc)));
     }
   }
-  return cap - z.avail_out;
 }
 
 }  // namespace itchbook

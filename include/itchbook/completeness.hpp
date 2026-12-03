@@ -32,6 +32,10 @@ class Completeness {
  public:
   Completeness();
 
+  // Back to the state of a new instance, except the per-locate message counts, which only
+  // accumulate (clearing them costs about 7 MB of writes); for the fuzz target.
+  void reset();
+
   // Takes every frame in stream order. Throws FrameError on a frame that breaks C1.
   void on_frame(std::uint64_t offset, const std::uint8_t* payload, std::size_t len);
 

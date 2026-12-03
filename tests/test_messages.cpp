@@ -17,10 +17,10 @@ namespace {
 using namespace itchbook;
 using Bytes = std::vector<std::uint8_t>;
 
-// Offsets 0 to 10: type, stock locate 0x002A, tracking number 0x0007, timestamp 0x000012345678.
+// Offsets 0 to 10: type, stock locate 0x012A, tracking number 0x0307, timestamp 0x123456789ABC.
 Bytes header(char type) {
   return {
-      static_cast<std::uint8_t>(type), 0x00, 0x2A, 0x00, 0x07, 0x00, 0x00, 0x12, 0x34, 0x56, 0x78};
+      static_cast<std::uint8_t>(type), 0x01, 0x2A, 0x03, 0x07, 0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC};
 }
 
 void append(Bytes& b, std::initializer_list<std::uint8_t> bytes) {
@@ -31,9 +31,9 @@ void append(Bytes& b, const std::string& ascii) { b.insert(b.end(), ascii.begin(
 
 void expect_header(const Header& h, char type) {
   EXPECT_EQ(h.type, type);
-  EXPECT_EQ(h.locate, 42);
-  EXPECT_EQ(h.tracking, 7);
-  EXPECT_EQ(h.timestamp, 0x12345678u);
+  EXPECT_EQ(h.locate, 0x012A);
+  EXPECT_EQ(h.tracking, 0x0307);
+  EXPECT_EQ(h.timestamp, 0x123456789ABCu);
 }
 
 Symbol sym(const char* s) {
@@ -69,32 +69,32 @@ TEST(Golden, SystemEvent) {
 TEST(Golden, StockDirectory) {
   Bytes b = header('R');
   append(b, std::string("AAPL    "));    // 11 Stock (8)
-  append(b, {'Q', 'N'});                 // 19 Market Category, 20 Financial Status Indicator
+  append(b, {'Q', 'D'});                 // 19 Market Category, 20 Financial Status Indicator
   append(b, {0x00, 0x00, 0x00, 0x64});   // 21 Round Lot Size = 100
-  append(b, {'N', 'C'});                 // 25 Round Lots Only, 26 Issue Classification
+  append(b, {'Y', 'C'});                 // 25 Round Lots Only, 26 Issue Classification
   append(b, std::string("Z "));          // 27 Issue Sub-Type (2)
-  append(b, {'P', 'N', 'N', '1', 'N'});  // 29 Authenticity, 30 Short Sale Threshold, 31 IPO Flag,
+  append(b, {'P', 'N', 'I', '1', 'E'});  // 29 Authenticity, 30 Short Sale Threshold, 31 IPO Flag,
                                          // 32 LULD Reference Price Tier, 33 ETP Flag
   append(b, {0x00, 0x00, 0x00, 0x03});   // 34 ETP Leverage Factor = 3
-  append(b, {'Y'});                      // 38 Inverse Indicator
+  append(b, {'V'});                      // 38 Inverse Indicator
   ASSERT_EQ(b.size(), 39u);
   const auto m = decode_one<StockDirectory>(b);
   expect_header(m.h, 'R');
   EXPECT_EQ(m.stock, sym("AAPL    "));
   EXPECT_EQ(m.market_category, 'Q');
-  EXPECT_EQ(m.financial_status, 'N');
+  EXPECT_EQ(m.financial_status, 'D');
   EXPECT_EQ(m.round_lot_size, 100u);
-  EXPECT_EQ(m.round_lots_only, 'N');
+  EXPECT_EQ(m.round_lots_only, 'Y');
   EXPECT_EQ(m.issue_classification, 'C');
   EXPECT_EQ(m.issue_subtype[0], 'Z');
   EXPECT_EQ(m.issue_subtype[1], ' ');
   EXPECT_EQ(m.authenticity, 'P');
   EXPECT_EQ(m.short_sale_threshold, 'N');
-  EXPECT_EQ(m.ipo_flag, 'N');
+  EXPECT_EQ(m.ipo_flag, 'I');
   EXPECT_EQ(m.luld_reference_price_tier, '1');
-  EXPECT_EQ(m.etp_flag, 'N');
+  EXPECT_EQ(m.etp_flag, 'E');
   EXPECT_EQ(m.etp_leverage_factor, 3u);
-  EXPECT_EQ(m.inverse_indicator, 'Y');
+  EXPECT_EQ(m.inverse_indicator, 'V');
 }
 
 TEST(Golden, StockTradingAction) {

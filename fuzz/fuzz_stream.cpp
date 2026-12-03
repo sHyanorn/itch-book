@@ -9,9 +9,9 @@
 #include "itchbook/messages.hpp"
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
-  // One instance for all inputs: it holds about 7 MB of per-locate counters, too much to rebuild
-  // per input. Its counters only accumulate, so earlier inputs cannot change how a frame is parsed.
+  // One instance, reset per input: building its 7 MB of per-locate counters each time is too slow.
   static itchbook::Completeness* completeness = new itchbook::Completeness();
+  completeness->reset();
   itchbook::MemorySource src(data, size);
   itchbook::FrameReader<itchbook::MemorySource> frames(src, 64);
   try {

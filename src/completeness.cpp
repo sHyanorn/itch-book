@@ -1,9 +1,23 @@
 #include "itchbook/completeness.hpp"
 
+#include <algorithm>
+
 namespace itchbook {
 
 Completeness::Completeness()
     : by_locate(kLocates), book_messages(kLocates), symbols(kLocates), announced(kLocates) {}
+
+void Completeness::reset() {
+  messages = end_frames = frames_after_end = 0;
+  by_type.fill(0);
+  std::fill(announced.begin(), announced.end(), std::uint8_t{0});
+  events.clear();
+  first_type = first_event = last_type = last_event = 0;
+  c5_violations = c5_first_offset = c6_decreases = 0;
+  last_frame_was_end_ = false;
+  last_timestamp_ = 0;
+  offset_ = 0;
+}
 
 void Completeness::on_frame(std::uint64_t offset, const std::uint8_t* payload, std::size_t len) {
   if (end_frames > 0) ++frames_after_end;
