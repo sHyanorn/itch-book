@@ -9,7 +9,8 @@
 namespace itchbook {
 
 // Lowercase hexadecimal SHA-256 of the first `limit` bytes of the file (all of it when it is
-// shorter). Runs `sha256sum`, preceded by `head -c LIMIT` when a limit is given, without a shell.
+// shorter). Runs /usr/bin/sha256sum, preceded by /usr/bin/head -c LIMIT when a limit is given,
+// without a shell.
 // Throws std::runtime_error if a tool is missing, exits with a nonzero status or prints anything
 // but a digest.
 std::string sha256_file(const std::string& path, std::uint64_t limit = UINT64_MAX);

@@ -86,6 +86,14 @@ TEST(Guard, CommandsRefuseBeforeWritingAnything) {
   std::filesystem::remove_all(dir);
 }
 
+TEST(Guard, CheckOnTheFinalFileNeedsAnOutputFile) {
+  TempFile f(big_session());
+  const std::string dir = f.path() + ".d";
+  const AppContext ctx{kTagged, fingerprint_of(f.path()), dir + "/runs.jsonl"};
+  EXPECT_EQ(run_app({"check", f.path()}, ctx), 2);
+  EXPECT_FALSE(std::filesystem::exists(ctx.run_log));
+}
+
 TEST(RunLog, ARunOnTheFinalFileWritesStartAndEndLines) {
   TempFile f(big_session());
   const std::string dir = f.path() + ".d";
@@ -102,6 +110,19 @@ TEST(RunLog, ARunOnTheFinalFileWritesStartAndEndLines) {
   EXPECT_NE(log[1].find("\"sha256\":\"" + sha256_file(dir + "/check.json") + "\""),
             std::string::npos);
   EXPECT_NE(log[3].find("\"sha256\":\"" + sha256_file(dir + "/raw") + "\""), std::string::npos);
+  std::filesystem::remove_all(dir);
+}
+
+TEST(RunLog, AnOutputThatCannotBeHashedStillGetsAnEndLine) {
+  TempFile f(big_session());
+  const std::string dir = f.path() + ".d";
+  std::filesystem::create_directories(dir + "/out");
+  const AppContext ctx{kTagged, fingerprint_of(f.path()), dir + "/runs.jsonl"};
+  EXPECT_EQ(run_app({"inflate", f.path(), "--out", dir + "/out"}, ctx), 3);  // out is a directory
+  const auto log = lines(ctx.run_log);
+  ASSERT_EQ(log.size(), 2u);
+  EXPECT_NE(log[1].find("\"exit_status\":3"), std::string::npos) << log[1];
+  EXPECT_NE(log[1].find("\"sha256_error\":"), std::string::npos) << log[1];
   std::filesystem::remove_all(dir);
 }
 

@@ -37,13 +37,20 @@ TEST(Sha256, HashesAPrefix) {
 
 TEST(Sha256, FailsLoudly) {
   EXPECT_THROW(sha256_file("/nonexistent/file"), std::runtime_error);
+  // A directory opens, but head and sha256sum fail to read it and exit with a nonzero status.
+  const std::string dir = std::filesystem::temp_directory_path().string();
+  EXPECT_THROW(sha256_file(dir), std::runtime_error);
+  EXPECT_THROW(sha256_file(dir, 3), std::runtime_error);
+}
+
+TEST(Sha256, IgnoresToolsEarlierOnPath) {
   const TempFile f = file_of("abc");
-  const std::string path = std::getenv("PATH");
-  setenv("PATH", "/nonexistent", 1);  // neither head nor sha256sum can be found
-  EXPECT_THROW(sha256_file(f.path()), std::runtime_error);
-  EXPECT_THROW(sha256_file(f.path(), 3), std::runtime_error);
-  setenv("PATH", path.c_str(), 1);
+  const char* old = std::getenv("PATH");
+  const std::string saved = old != nullptr ? old : "";
+  setenv("PATH", "/nonexistent", 1);
   EXPECT_EQ(sha256_file(f.path()), kAbc);
+  EXPECT_EQ(sha256_file(f.path(), 3), kAbc);
+  setenv("PATH", saved.c_str(), 1);
 }
 
 }  // namespace

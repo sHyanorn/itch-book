@@ -53,11 +53,19 @@ void RunLog::finish(int exit_status, const std::vector<std::string>& outputs) {
   j.begin_array("outputs");
   for (const auto& o : outputs) {
     j.begin_object().value("path", o);
-    if (std::filesystem::exists(o)) {
-      j.value("sha256", sha256_file(o));
-    } else {
-      j.null("sha256");
+    // A failure to hash still leaves an end line, with the reason in place of the digest.
+    std::string digest, error;
+    try {
+      if (std::filesystem::exists(o)) digest = sha256_file(o);
+    } catch (const std::exception& e) {
+      error = e.what();
     }
+    if (digest.empty()) {
+      j.null("sha256");
+    } else {
+      j.value("sha256", digest);
+    }
+    if (!error.empty()) j.value("sha256_error", error);
     j.end_object();
   }
   j.end_array().end_object();

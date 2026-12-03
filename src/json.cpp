@@ -2,21 +2,59 @@
 
 namespace itchbook {
 
+namespace {
+
+// Length of the well-formed UTF-8 sequence that starts at s[i] (RFC 3629, section 4), or 0.
+std::size_t utf8_length(std::string_view s, std::size_t i) {
+  const auto at = [&](std::size_t k) { return static_cast<unsigned char>(s[i + k]); };
+  const unsigned char b = at(0);
+  std::size_t n = 0;
+  unsigned char lo = 0x80, hi = 0xBF;  // allowed range of the second byte
+  if (b >= 0xC2 && b <= 0xDF) {
+    n = 2;
+  } else if (b >= 0xE0 && b <= 0xEF) {
+    n = 3;
+    if (b == 0xE0) lo = 0xA0;  // no overlong forms
+    if (b == 0xED) hi = 0x9F;  // no surrogates
+  } else if (b >= 0xF0 && b <= 0xF4) {
+    n = 4;
+    if (b == 0xF0) lo = 0x90;
+    if (b == 0xF4) hi = 0x8F;  // nothing above U+10FFFF
+  } else {
+    return 0;
+  }
+  if (i + n > s.size() || at(1) < lo || at(1) > hi) return 0;
+  for (std::size_t k = 2; k < n; ++k) {
+    if (at(k) < 0x80 || at(k) > 0xBF) return 0;
+  }
+  return n;
+}
+
+}  // namespace
+
 std::string json_escape(std::string_view s) {
   constexpr char kHex[] = "0123456789abcdef";
   std::string r = "\"";
-  for (const char c : s) {
+  for (std::size_t i = 0; i < s.size();) {
+    const char c = s[i];
     const auto u = static_cast<unsigned char>(c);
     if (c == '"' || c == '\\') {
       r += '\\';
       r += c;
-    } else if (u < 0x20) {  // JSON requires these escaped; UTF-8 bytes pass through
+    } else if (u < 0x20) {  // JSON requires these escaped
       r += "\\u00";
       r += kHex[u >> 4];
       r += kHex[u & 0xF];
-    } else {
+    } else if (u < 0x80) {
       r += c;
+    } else if (const std::size_t n = utf8_length(s, i); n > 0) {
+      r.append(s.substr(i, n));
+      i += n;
+      continue;
+    } else {
+      r += "\\ufffd";  // a byte that is not part of well-formed UTF-8
     }
+    ++i;
   }
   return r + "\"";
 }
