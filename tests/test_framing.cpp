@@ -57,6 +57,28 @@ TEST(FrameReader, CarriesFramesAcrossEveryBlockBoundary) {
   }
 }
 
+TEST(FrameReader, FillThenParseGivesWhatNextBlockGives) {
+  const Bytes b = sample_stream().bytes;
+  const auto expected = reference_frames(b);
+  for (std::size_t block = 1; block <= b.size(); ++block) {
+    MemorySource src(b.data(), b.size());
+    FrameReader<MemorySource> reader(src, block);
+    std::vector<Frame> out;
+    while (reader.fill() > 0) {
+      reader.parse([&](std::uint64_t off, const std::uint8_t* p, std::size_t len) {
+        out.emplace_back(off, Bytes(p, p + len));
+      });
+    }
+    EXPECT_EQ(out, expected) << "block " << block;
+    EXPECT_EQ(reader.stream_bytes(), b.size()) << "block " << block;
+  }
+  MemorySource cut(b.data(), b.size() - 1);
+  FrameReader<MemorySource> reader(cut, 16);
+  EXPECT_THROW(while (reader.fill() > 0)
+                   reader.parse([](std::uint64_t, const std::uint8_t*, std::size_t) {}),
+               TruncatedStream);
+}
+
 TEST(FrameReader, ReportsAStreamEndingInsideAFrame) {
   const Bytes full = sample_stream().bytes;
   const auto frames = reference_frames(full);

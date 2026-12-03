@@ -37,12 +37,25 @@ class FrameReader {
   // is exhausted; throws TruncatedStream if it ends inside a frame.
   template <class OnFrame>
   bool next_block(OnFrame&& on_frame) {
+    if (fill() == 0) return false;
+    parse(on_frame);
+    return true;
+  }
+
+  // next_block in two steps, so that a benchmark can time parse alone. fill reads the next block
+  // behind the bytes carried from the last one and returns its size, 0 once the stream is
+  // exhausted; it throws TruncatedStream if the stream ends inside a frame.
+  std::size_t fill() {
     const std::size_t n = source_.read(buf_.data() + carry_, block_);
-    if (n == 0) {
-      if (carry_ > 0) throw TruncatedStream(offset_, carry_);
-      return false;
-    }
-    const std::size_t end = carry_ + n;
+    if (n == 0 && carry_ > 0) throw TruncatedStream(offset_, carry_);
+    read_ = n;
+    return n;
+  }
+
+  // Calls on_frame for every complete frame of the block that fill read, and carries the rest.
+  template <class OnFrame>
+  void parse(OnFrame&& on_frame) {
+    const std::size_t end = carry_ + read_;
     std::size_t pos = 0;
     while (end - pos >= 2) {
       const std::size_t len = load_be<std::uint16_t>(buf_.data() + pos);
@@ -53,8 +66,8 @@ class FrameReader {
     carry_ = end - pos;
     std::memmove(buf_.data(), buf_.data() + pos, carry_);
     offset_ += pos;
-    stream_bytes_ += n;
-    return true;
+    stream_bytes_ += read_;
+    read_ = 0;
   }
 
   std::uint64_t stream_bytes() const noexcept { return stream_bytes_; }
@@ -64,6 +77,7 @@ class FrameReader {
   std::size_t block_;
   std::vector<std::uint8_t> buf_;
   std::size_t carry_ = 0;
+  std::size_t read_ = 0;  // bytes of the last fill not yet parsed
   std::uint64_t offset_ = 0;
   std::uint64_t stream_bytes_ = 0;
 };
