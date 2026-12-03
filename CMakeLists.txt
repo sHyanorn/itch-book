@@ -70,6 +70,7 @@ if(ITCHBOOK_BUILD_TESTS)
     tests/test_guard.cpp
     tests/test_json.cpp
     tests/test_messages.cpp
+    tests/test_orders.cpp
     tests/test_sha256.cpp
   )
   target_link_libraries(itchbook_tests PRIVATE itchbook_core itchbook_warnings GTest::gtest_main)

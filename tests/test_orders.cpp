@@ -1,0 +1,157 @@
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <map>
+#include <random>
+#include <type_traits>
+#include <unordered_map>
+#include <vector>
+
+#include "itchbook/levels.hpp"
+#include "itchbook/orders.hpp"
+
+namespace {
+
+using namespace itchbook;
+
+TEST(OrderPool, ReusesFreedSlotsAndStopsWhenFull) {
+  OrderPool pool(3);
+  const auto a = pool.allocate(), b = pool.allocate(), c = pool.allocate();
+  EXPECT_EQ(pool.live(), 3u);
+  EXPECT_THROW(pool.allocate(), CapacityError);
+  pool.release(b);
+  EXPECT_EQ(pool.allocate(), b);
+  pool.release(a);
+  pool.release(c);
+  EXPECT_EQ(pool.live(), 1u);
+  EXPECT_EQ(pool.peak(), 3u);
+}
+
+TEST(OrderIndex, MatchesAHashMapUnderRandomInsertsAndErases) {
+  // 1,024 slots and keys drawn from a small range, so probe runs are long and wrap around.
+  OrderIndex index(1024);
+  std::unordered_map<std::uint64_t, std::uint32_t> model;
+  std::mt19937_64 rng(7);
+  for (int step = 0; step < 200'000; ++step) {
+    const std::uint64_t key = rng() % 2000;
+    if (model.contains(key)) {
+      if (rng() % 2 == 0) {
+        index.erase(key);
+        model.erase(key);
+      }
+    } else if (model.size() < 800) {
+      const auto value = static_cast<std::uint32_t>(rng() % 1'000'000);
+      index.insert(key, value);
+      model[key] = value;
+    }
+    if (step % 97 == 0) {
+      for (std::uint64_t k = 0; k < 2000; ++k) {
+        const auto it = model.find(k);
+        ASSERT_EQ(index.find(k), it == model.end() ? kNil : it->second) << "step " << step;
+      }
+    }
+  }
+  EXPECT_EQ(index.size(), model.size());
+}
+
+TEST(OrderIndex, StopsAtSevenEighthsFull) {
+  OrderIndex index(16);
+  for (std::uint64_t k = 0; k < 14; ++k) index.insert(k * 1'000'003, 1);
+  EXPECT_THROW(index.insert(99, 1), CapacityError);
+  index.erase(0);
+  EXPECT_NO_THROW(index.insert(99, 1));
+}
+
+TEST(Arena, ReusesBlocksBySizeAndStopsWhenFull) {
+  Arena arena(256);
+  void* a = arena.allocate(24);   // 32-byte class
+  void* b = arena.allocate(100);  // 128-byte class
+  EXPECT_EQ(arena.used(), 160u);
+  arena.deallocate(a, 24);
+  EXPECT_EQ(arena.allocate(30), a);
+  EXPECT_THROW(arena.allocate(128), CapacityError);
+  arena.deallocate(b, 100);
+  EXPECT_EQ(arena.allocate(128), b);
+}
+
+// The three level structures against an ordered map of prices.
+template <class T>
+class LevelsTest : public ::testing::Test {};
+template <template <class> class L, class Side>
+struct Pick {
+  using Levels = L<Side>;
+  using S = Side;
+};
+using Structures = ::testing::Types<Pick<MapLevels, BidSide>, Pick<MapLevels, AskSide>,
+                                    Pick<SortedLevels, BidSide>, Pick<SortedLevels, AskSide>,
+                                    Pick<ArrayLevels, BidSide>, Pick<ArrayLevels, AskSide>>;
+TYPED_TEST_SUITE(LevelsTest, Structures);
+
+template <class Levels>
+Levels make(Arena& arena) {
+  if constexpr (std::is_constructible_v<Levels, Arena&, std::uint32_t>) {
+    return Levels(arena, 8);  // a narrow window, so prices move between window and array
+  } else {
+    return Levels(arena);
+  }
+}
+
+TYPED_TEST(LevelsTest, MatchesAnOrderedMap) {
+  using Levels = typename TypeParam::Levels;
+  using Side = typename TypeParam::S;
+  Arena arena(1 << 20);
+  Levels levels = make<Levels>(arena);
+  std::map<std::uint32_t, std::uint32_t> model;  // price -> count marker
+  std::mt19937 rng(11);
+  // Sub-dollar prices, whole cents and prices with no tick, around a level that drifts.
+  const std::uint32_t centres[] = {50, 9'990, 10'000, 1'500'000, 2'000'000'000};
+  for (int step = 0; step < 20'000; ++step) {
+    const std::uint32_t centre = centres[(step / 2000) % 5];
+    std::uint32_t price =
+        centre + static_cast<std::uint32_t>(rng() % 40) * (rng() % 3 == 0 ? 1 : 100);
+    if (price > 2'000'000'000) price = 2'000'000'000 - (price - 2'000'000'000);
+    if (model.contains(price)) {
+      ASSERT_NE(levels.find(price), nullptr);
+      ASSERT_EQ(levels.find(price)->count, model[price]);
+      if (rng() % 2 == 0) {
+        levels.erase(price);
+        model.erase(price);
+      }
+    } else {
+      ASSERT_EQ(levels.find(price), nullptr);
+      Level& l = levels.insert(price);
+      l.count = static_cast<std::uint32_t>(step + 1);
+      model[price] = l.count;
+    }
+    ASSERT_EQ(levels.size(), model.size());
+    std::vector<std::uint32_t> got, expected;
+    levels.for_each([&](const Level& l) {
+      got.push_back(l.price);
+      return true;
+    });
+    for (const auto& [p, c] : model) expected.push_back(p);
+    if (!Side::better(2, 1)) {
+      // asks: lowest first, as the map already is
+    } else {
+      std::reverse(expected.begin(), expected.end());
+    }
+    ASSERT_EQ(got, expected) << "step " << step;
+    if (model.empty()) {
+      ASSERT_EQ(levels.best(), nullptr);
+    } else {
+      ASSERT_EQ(levels.best()->price, expected.front());
+    }
+  }
+}
+
+TYPED_TEST(LevelsTest, ForEachStopsWhenAsked) {
+  using Levels = typename TypeParam::Levels;
+  Arena arena(1 << 16);
+  Levels levels = make<Levels>(arena);
+  for (std::uint32_t p = 10'000; p < 11'000; p += 100) levels.insert(p).count = 1;
+  int seen = 0;
+  levels.for_each([&](const Level&) { return ++seen < 3; });
+  EXPECT_EQ(seen, 3);
+}
+
+}  // namespace
