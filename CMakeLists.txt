@@ -19,11 +19,13 @@ target_compile_options(itchbook_warnings INTERFACE -Wall -Wextra -Wpedantic -Wsh
                                                    $<$<BOOL:${ITCHBOOK_WERROR}>:-Werror>)
 
 add_library(itchbook_core
+  src/messages.cpp
   src/timer.cpp
 )
 target_include_directories(itchbook_core PUBLIC include)
 target_link_libraries(itchbook_core PRIVATE itchbook_warnings)
-target_compile_definitions(itchbook_core PUBLIC $<$<BOOL:${ITCHBOOK_DECODE_PACKED}>:ITCHBOOK_DECODE_PACKED>)
+target_compile_definitions(itchbook_core
+  PUBLIC $<$<BOOL:${ITCHBOOK_DECODE_PACKED}>:ITCHBOOK_DECODE_PACKED>)
 
 add_executable(itchbook src/main.cpp)
 target_link_libraries(itchbook PRIVATE itchbook_core itchbook_warnings)
@@ -34,12 +36,13 @@ if(ITCHBOOK_BUILD_TESTS)
     tests/alloc_counter.cpp
     tests/test_alloc_counter.cpp
     tests/test_endian.cpp
+    tests/test_messages.cpp
   )
   target_link_libraries(itchbook_tests PRIVATE itchbook_core itchbook_warnings GTest::gtest_main)
-  include(GoogleTest)
   # Count calls to the C allocation functions as well (tests/alloc_counter.cpp).
   target_link_options(itchbook_tests PRIVATE
     -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=aligned_alloc,--wrap=posix_memalign)
+  include(GoogleTest)
   gtest_discover_tests(itchbook_tests DISCOVERY_MODE PRE_TEST)
 endif()
 
