@@ -1,0 +1,46 @@
+cmake_minimum_required(VERSION 3.28)
+project(itchbook LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_INTERPROCEDURAL_OPTIMIZATION OFF)
+set(BUILD_SHARED_LIBS OFF)
+
+option(ITCHBOOK_BUILD_TESTS "Build the unit tests" ON)
+option(ITCHBOOK_BUILD_BENCHMARKS "Build the microbenchmarks" ON)
+option(ITCHBOOK_WERROR "Treat compiler warnings as errors" ON)
+option(ITCHBOOK_DECODE_PACKED "Read fields through packed structs instead of memcpy (D005)" OFF)
+
+include(cmake/Dependencies.cmake)
+
+add_library(itchbook_warnings INTERFACE)
+target_compile_options(itchbook_warnings INTERFACE -Wall -Wextra -Wpedantic -Wshadow -Wconversion
+                                                   $<$<BOOL:${ITCHBOOK_WERROR}>:-Werror>)
+
+add_library(itchbook_core
+  src/timer.cpp
+)
+target_include_directories(itchbook_core PUBLIC include)
+target_link_libraries(itchbook_core PRIVATE itchbook_warnings)
+target_compile_definitions(itchbook_core PUBLIC $<$<BOOL:${ITCHBOOK_DECODE_PACKED}>:ITCHBOOK_DECODE_PACKED>)
+
+add_executable(itchbook src/main.cpp)
+target_link_libraries(itchbook PRIVATE itchbook_core itchbook_warnings)
+
+if(ITCHBOOK_BUILD_TESTS)
+  enable_testing()
+  add_executable(itchbook_tests
+    tests/alloc_counter.cpp
+    tests/test_alloc_counter.cpp
+    tests/test_endian.cpp
+  )
+  target_link_libraries(itchbook_tests PRIVATE itchbook_core itchbook_warnings GTest::gtest_main)
+  include(GoogleTest)
+  gtest_discover_tests(itchbook_tests DISCOVERY_MODE PRE_TEST)
+endif()
+
+if(ITCHBOOK_BUILD_BENCHMARKS)
+  add_executable(itchbook_micro bench/micro.cpp)
+  target_link_libraries(itchbook_micro PRIVATE itchbook_core itchbook_warnings benchmark::benchmark)
+endif()
