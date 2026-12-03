@@ -32,6 +32,7 @@ add_library(itchbook_core
   src/check.cpp
   src/completeness.cpp
   src/guard.cpp
+  src/handler.cpp
   src/gzip_reader.cpp
   src/json.cpp
   src/messages.cpp
@@ -64,6 +65,7 @@ if(ITCHBOOK_BUILD_TESTS)
   add_executable(itchbook_tests
     tests/alloc_counter.cpp
     tests/test_alloc_counter.cpp
+    tests/test_book.cpp
     tests/test_check.cpp
     tests/test_endian.cpp
     tests/test_framing.cpp
@@ -71,6 +73,7 @@ if(ITCHBOOK_BUILD_TESTS)
     tests/test_json.cpp
     tests/test_messages.cpp
     tests/test_orders.cpp
+    tests/test_property.cpp
     tests/test_sha256.cpp
   )
   target_link_libraries(itchbook_tests PRIVATE itchbook_core itchbook_warnings GTest::gtest_main)

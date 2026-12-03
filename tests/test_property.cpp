@@ -1,0 +1,233 @@
+// Property test (SPEC.md section 11): random valid and invalid message flows, checked after every
+// message against a plain model (a map of orders), with the invariants of SPEC.md section 8, on all
+// three level structures; and no allocation after start over a synthetic day (D012).
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <map>
+#include <random>
+
+#include "alloc_counter.hpp"
+#include "book_helpers.hpp"
+#include "itchbook/completeness.hpp"
+
+namespace {
+
+using namespace itchbook;
+using namespace itchbook::test;
+
+struct ModelOrder {
+  std::uint16_t locate;
+  char side;
+  std::uint32_t price;
+  std::uint32_t shares;
+  std::uint64_t seq;  // arrival: A, F and U give a new one; E, C and X keep it
+};
+
+// The model's view of one side, in the form side_of() returns.
+std::vector<std::pair<LevelRow, std::vector<QueueRow>>> model_side(
+    const std::map<std::uint64_t, ModelOrder>& orders, std::uint16_t locate, char side) {
+  std::map<std::uint32_t, std::vector<std::pair<std::uint64_t, QueueRow>>> by_price;
+  for (const auto& [ref, o] : orders) {
+    if (o.locate == locate && o.side == side) by_price[o.price].push_back({o.seq, {ref, o.shares}});
+  }
+  std::vector<std::pair<LevelRow, std::vector<QueueRow>>> out;
+  for (auto& [price, entries] : by_price) {
+    std::sort(entries.begin(), entries.end());
+    std::uint64_t total = 0;
+    std::vector<QueueRow> q;
+    for (const auto& [seq, row] : entries) {
+      total += row.second;
+      q.push_back(row);
+    }
+    out.emplace_back(LevelRow{price, total, static_cast<std::uint32_t>(q.size())}, q);
+  }
+  if (side == 'B') std::reverse(out.begin(), out.end());
+  return out;
+}
+
+class Flow {
+ public:
+  explicit Flow(std::uint64_t seed) : rng_(seed) {}
+
+  // The next message as one frame, applied to the model.
+  Stream next() {
+    Stream s;
+    const std::uint32_t roll = pick(100);
+    const bool have = !orders_.empty();
+    if (!have || roll < 35 || (orders_.size() < 50 && roll < 60)) {
+      const std::uint64_t ref = next_ref_++;
+      const auto locate = static_cast<std::uint16_t>(1 + pick(3));
+      const char side = pick(2) ? 'B' : 'S';
+      const std::uint32_t price = random_price();
+      const std::uint32_t shares = 1 + pick(500);
+      if (pick(2)) {
+        s.add(locate, ref, side, shares, price);
+      } else {
+        s.add_mpid(locate, ref, side, shares, price);
+      }
+      orders_[ref] = {locate, side, price, shares, seq_++};
+      return s;
+    }
+    if (roll < 42) return invalid();
+    auto it = orders_.begin();
+    std::advance(it, pick(static_cast<std::uint32_t>(orders_.size())));
+    const std::uint64_t ref = it->first;
+    ModelOrder& o = it->second;
+    if (roll < 60) {
+      const std::uint32_t n = 1 + pick(o.shares);
+      s.executed(o.locate, ref, n);
+      reduce(it, n);
+    } else if (roll < 68) {
+      const std::uint32_t n = 1 + pick(o.shares);
+      s.executed_with_price(o.locate, ref, n, pick(2) ? 'Y' : 'N', random_price());
+      reduce(it, n);
+    } else if (roll < 78) {
+      const std::uint32_t n = 1 + pick(o.shares);
+      s.cancel(o.locate, ref, n);
+      reduce(it, n);
+    } else if (roll < 88) {
+      s.del(o.locate, ref);
+      orders_.erase(it);
+    } else {
+      const std::uint64_t new_ref = next_ref_++;
+      const std::uint32_t price = pick(3) ? o.price : random_price();
+      const std::uint32_t shares = 1 + pick(500);
+      s.replace(o.locate, ref, new_ref, shares, price);
+      const ModelOrder replaced{o.locate, o.side, price, shares, seq_++};
+      orders_.erase(it);
+      orders_[new_ref] = replaced;
+    }
+    return s;
+  }
+
+  std::uint64_t invalid_messages = 0;
+  const std::map<std::uint64_t, ModelOrder>& orders() const { return orders_; }
+
+ private:
+  std::uint32_t pick(std::uint32_t n) { return static_cast<std::uint32_t>(rng_() % n); }
+
+  // Whole cents around 15.00, sub-dollar prices, and prices with no tick.
+  std::uint32_t random_price() {
+    switch (pick(4)) {
+      case 0:
+        return 150'000 + 100 * pick(60) - 3'000;
+      case 1:
+        return 9'950 + pick(100);
+      case 2:
+        return 150'000 + pick(3'000);
+      default:
+        return 150'000 + 100 * pick(5);
+    }
+  }
+
+  void reduce(std::map<std::uint64_t, ModelOrder>::iterator it, std::uint32_t n) {
+    it->second.shares -= n;
+    if (it->second.shares == 0) orders_.erase(it);
+  }
+
+  // A message that fails A1 and must leave the books unchanged.
+  Stream invalid() {
+    Stream s;
+    ++invalid_messages;
+    const auto& [ref, o] = *orders_.begin();
+    switch (pick(5)) {
+      case 0:
+        s.executed(o.locate, next_ref_ + 1'000'000, 1);
+        break;  // unknown reference
+      case 1:
+        s.cancel(o.locate == 1 ? 2 : 1, ref, 1);
+        break;  // other locate
+      case 2:
+        s.executed(o.locate, ref, o.shares + 1);
+        break;  // too many shares
+      case 3:
+        s.add(o.locate, ref, 'B', 1, 150'000);
+        break;  // reference already live
+      default:
+        s.replace(o.locate, ref, ref, 1, 150'000);
+        break;  // new reference is live
+    }
+    return s;
+  }
+
+  std::mt19937_64 rng_;
+  std::map<std::uint64_t, ModelOrder> orders_;
+  std::uint64_t next_ref_ = 1;
+  std::uint64_t seq_ = 0;
+};
+
+template <class T>
+class Property : public ::testing::Test {};
+using Structures = ::testing::Types<UseMap, UseSorted, UseArray>;
+TYPED_TEST_SUITE(Property, Structures);
+
+TYPED_TEST(Property, BooksMatchAPlainModelAfterEveryMessage) {
+  auto h = make_handler<TypeParam>();
+  Flow flow(2026);
+  for (int step = 0; step < 20'000; ++step) {
+    feed(*h, flow.next());
+    if (step % 10 == 0 || step < 200) {
+      h->check_invariants();
+      for (std::uint16_t locate = 1; locate <= 3; ++locate) {
+        for (const char side : {'B', 'S'}) {
+          ASSERT_EQ(side_of(*h, locate, side), model_side(flow.orders(), locate, side))
+              << "step " << step << " locate " << locate << " side " << side;
+        }
+      }
+    }
+  }
+  std::uint64_t a1_failures = 0;
+  for (const auto& kinds : h->a1) {
+    for (const std::uint64_t n : kinds) a1_failures += n;
+  }
+  EXPECT_EQ(a1_failures, flow.invalid_messages);
+  EXPECT_EQ(h->pool().live(), flow.orders().size());
+}
+
+TEST(Property, TheThreeStructuresGiveTheSameDigests) {
+  auto map = make_handler<UseMap>();
+  auto sorted = make_handler<UseSorted>();
+  auto array = make_handler<UseArray>();
+  Flow flow(99);
+  for (int step = 0; step < 5'000; ++step) {
+    const Stream s = flow.next();
+    feed(*map, s);
+    feed(*sorted, s);
+    feed(*array, s);
+    if (step % 100 == 0) {
+      ASSERT_EQ(map->digest(), sorted->digest()) << step;
+      ASSERT_EQ(map->digest(), array->digest()) << step;
+    }
+  }
+}
+
+template <class T>
+class NoAllocation : public ::testing::Test {};
+TYPED_TEST_SUITE(NoAllocation, Structures);
+
+TYPED_TEST(NoAllocation, ASyntheticDayAllocatesNothingAfterStart) {
+  Flow flow(5);
+  Stream body;
+  for (int step = 0; step < 20'000; ++step) {
+    const Stream s = flow.next();
+    body.bytes.insert(body.bytes.end(), s.bytes.begin(), s.bytes.end());
+  }
+  const Stream day = Stream::session(body, 3);
+  // Everything a run allocates at start: handler, checks, frame buffer.
+  auto h = make_handler<TypeParam>();
+  Completeness completeness;
+  MemorySource src(day.bytes.data(), day.bytes.size());
+  FrameReader<MemorySource> frames(src, 1 << 12);
+  const std::uint64_t before = allocation_count();
+  while (frames.next_block([&](std::uint64_t off, const std::uint8_t* p, std::size_t len) {
+    completeness.on_frame(off, p, len);
+    if (len > 0) h->on_payload(off, p, len);
+  })) {
+  }
+  EXPECT_EQ(allocation_count(), before);
+  EXPECT_GT(h->added, 5'000u);  // the day is not trivial
+  EXPECT_EQ(h->digest_count, 6u);
+}
+
+}  // namespace

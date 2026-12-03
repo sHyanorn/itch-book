@@ -85,7 +85,8 @@ class Stream {
     put(b, 20, shares, 4);
     put_symbol(b, 24, "SYM");
     put(b, 32, price, 4);
-    put_symbol(b, 36, "MPID");
+    for (std::size_t i = 0; i < 4; ++i)
+      b[36 + i] = static_cast<std::uint8_t>("MPID"[i]);  // Attribution
     return frame(b);
   }
   Stream& executed(std::uint16_t locate, std::uint64_t ref, std::uint32_t shares,
