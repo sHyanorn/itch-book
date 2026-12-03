@@ -11,6 +11,7 @@ option(ITCHBOOK_BUILD_TESTS "Build the unit tests" ON)
 option(ITCHBOOK_BUILD_BENCHMARKS "Build the microbenchmarks" ON)
 option(ITCHBOOK_WERROR "Treat compiler warnings as errors" ON)
 option(ITCHBOOK_DECODE_PACKED "Read fields through packed structs instead of memcpy (D005)" OFF)
+option(ITCHBOOK_LIBFUZZER "Build the fuzz target with libFuzzer (Clang only)" OFF)
 
 include(cmake/Dependencies.cmake)
 
@@ -48,13 +49,23 @@ target_compile_definitions(itchbook_core
 add_executable(itchbook src/main.cpp)
 target_link_libraries(itchbook PRIVATE itchbook_core itchbook_warnings)
 
+# Fuzz target over framer and decoder: libFuzzer under Clang, else a replay driver run as a test.
+if(ITCHBOOK_LIBFUZZER)
+  add_executable(fuzz_stream fuzz/fuzz_stream.cpp)
+  target_compile_options(fuzz_stream PRIVATE -fsanitize=fuzzer)
+  target_link_options(fuzz_stream PRIVATE -fsanitize=fuzzer)
+else()
+  add_executable(fuzz_stream fuzz/fuzz_stream.cpp fuzz/replay_main.cpp)
+endif()
+target_link_libraries(fuzz_stream PRIVATE itchbook_core itchbook_warnings)
+
 if(ITCHBOOK_BUILD_TESTS)
   enable_testing()
   add_executable(itchbook_tests
     tests/alloc_counter.cpp
     tests/test_alloc_counter.cpp
-    tests/test_endian.cpp
     tests/test_check.cpp
+    tests/test_endian.cpp
     tests/test_framing.cpp
     tests/test_guard.cpp
     tests/test_messages.cpp
@@ -66,6 +77,9 @@ if(ITCHBOOK_BUILD_TESTS)
     -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=aligned_alloc,--wrap=posix_memalign)
   include(GoogleTest)
   gtest_discover_tests(itchbook_tests DISCOVERY_MODE PRE_TEST)
+  if(NOT ITCHBOOK_LIBFUZZER)
+    add_test(NAME fuzz_stream_replay COMMAND fuzz_stream 20000)
+  endif()
 endif()
 
 if(ITCHBOOK_BUILD_BENCHMARKS)
