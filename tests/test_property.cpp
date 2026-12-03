@@ -1,6 +1,7 @@
-// Property test (SPEC.md section 11): random valid and invalid message flows, checked after every
-// message against a plain model (a map of orders), with the invariants of SPEC.md section 8, on all
-// three level structures; and no allocation after start over a synthetic day (D012).
+// Property test (SPEC.md section 11): random valid and invalid message flows, checked after each
+// of the first 2,000 messages and every tenth after, against a plain model (a map of orders), with
+// the invariants of SPEC.md section 8 and the A2 and A3 counts, on all three level structures; and
+// no allocation after start over a synthetic day (D012).
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -77,10 +78,12 @@ class Flow {
     if (roll < 60) {
       const std::uint32_t n = 1 + pick(o.shares);
       s.executed(o.locate, ref, n);
+      count_execution(o);
       reduce(it, n);
     } else if (roll < 68) {
       const std::uint32_t n = 1 + pick(o.shares);
-      s.executed_with_price(o.locate, ref, n, pick(2) ? 'Y' : 'N', random_price());
+      const char printable = pick(2) ? 'Y' : 'N';
+      s.executed_with_price(o.locate, ref, n, printable, random_price());
       reduce(it, n);
     } else if (roll < 78) {
       const std::uint32_t n = 1 + pick(o.shares);
@@ -102,6 +105,9 @@ class Flow {
   }
 
   std::uint64_t invalid_messages = 0;
+  // E messages that pass A1, those at the best price of their side (A2), and of those the ones at
+  // the head of their queue (A3), worked out from the model before the message is applied.
+  std::uint64_t executed = 0, at_best = 0, at_head = 0;
   const std::map<std::uint64_t, ModelOrder>& orders() const { return orders_; }
 
  private:
@@ -118,6 +124,21 @@ class Flow {
         return 150'000 + pick(3'000);
       default:
         return 150'000 + 100 * pick(5);
+    }
+  }
+
+  void count_execution(const ModelOrder& o) {
+    ++executed;
+    bool best = true, head = true;
+    for (const auto& entry : orders_) {
+      const ModelOrder& x = entry.second;
+      if (x.locate != o.locate || x.side != o.side) continue;
+      if (o.side == 'B' ? x.price > o.price : x.price < o.price) best = false;
+      if (x.price == o.price && x.seq < o.seq) head = false;
+    }
+    if (best) {
+      ++at_best;
+      if (head) ++at_head;
     }
   }
 
@@ -162,12 +183,12 @@ class Property : public ::testing::Test {};
 using Structures = ::testing::Types<UseMap, UseSorted, UseArray>;
 TYPED_TEST_SUITE(Property, Structures);
 
-TYPED_TEST(Property, BooksMatchAPlainModelAfterEveryMessage) {
+TYPED_TEST(Property, BooksMatchAPlainModel) {
   auto h = make_handler<TypeParam>();
   Flow flow(2026);
   for (int step = 0; step < 20'000; ++step) {
     feed(*h, flow.next());
-    if (step % 10 == 0 || step < 200) {
+    if (step < 2'000 || step % 10 == 0) {  // every message at first, then every tenth
       h->check_invariants();
       for (std::uint16_t locate = 1; locate <= 3; ++locate) {
         for (const char side : {'B', 'S'}) {
@@ -182,6 +203,15 @@ TYPED_TEST(Property, BooksMatchAPlainModelAfterEveryMessage) {
     for (const std::uint64_t n : kinds) a1_failures += n;
   }
   EXPECT_EQ(a1_failures, flow.invalid_messages);
+  std::uint64_t executed = 0, a2_pass = 0;
+  for (const SymbolRa& r : h->ra) {
+    executed += r.executed;
+    a2_pass += r.a2_pass;
+  }
+  EXPECT_EQ(executed, flow.executed);
+  EXPECT_EQ(a2_pass, flow.at_best);
+  EXPECT_EQ(h->a3_head, flow.at_head);
+  EXPECT_GT(flow.executed, flow.at_best);  // both outcomes occur
   EXPECT_EQ(h->pool().live(), flow.orders().size());
 }
 

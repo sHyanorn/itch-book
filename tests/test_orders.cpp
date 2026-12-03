@@ -107,8 +107,14 @@ TYPED_TEST(LevelsTest, MatchesAnOrderedMap) {
   const std::uint32_t centres[] = {50, 9'990, 10'000, 1'500'000, 2'000'000'000};
   for (int step = 0; step < 20'000; ++step) {
     const std::uint32_t centre = centres[(step / 2000) % 5];
-    std::uint32_t price =
-        centre + static_cast<std::uint32_t>(rng() % 40) * (rng() % 3 == 0 ? 1 : 100);
+    if (step % 2000 == 0) {
+      // A new centre: empty the side, so the window rebases there.
+      for (const auto& [p, c] : model) levels.erase(p);
+      model.clear();
+    }
+    const auto offset = static_cast<std::uint32_t>(rng() % 40);
+    const std::uint32_t step_size = rng() % 3 == 0 ? 1 : 100;
+    std::uint32_t price = centre + offset * step_size;
     if (price > 2'000'000'000) price = 2'000'000'000 - (price - 2'000'000'000);
     if (model.contains(price)) {
       ASSERT_NE(levels.find(price), nullptr);

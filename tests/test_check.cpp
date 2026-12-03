@@ -37,6 +37,8 @@ TEST(Check, AWholeSessionMeetsEveryCheck) {
   EXPECT_EQ(r.gzip_members, 3u);
   EXPECT_EQ(r.completeness.book_messages[1], 3u);
   const std::string json = check_report(r, "x.gz");
+  // R-a is met: the one E hit the best bid.
+  EXPECT_NE(json.find("\"status\":\"met\"", json.find("\"r_a\"")), std::string::npos);
   EXPECT_NE(json.find("\"completeness\":\"met\""), std::string::npos);
   EXPECT_NE(json.find("\"symbol\":\"S1\""), std::string::npos);
 }

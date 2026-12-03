@@ -54,6 +54,9 @@ class OrderPool {
     --live_;
   }
 
+  // After releasing a slot taken by mistake: the peak goes back to what it was before.
+  void restore_peak(std::uint32_t peak) noexcept { peak_ = peak; }
+
   void reset() noexcept {
     free_ = kNil;
     fresh_ = 0;
@@ -79,14 +82,15 @@ class OrderPool {
 // Order reference to pool slot: linear probing, Fibonacci hashing, backward-shift deletion.
 class OrderIndex {
  public:
-  // slots must be a power of two of at least 2; the index holds at most 7/8 of them.
+  // slots must be a power of two of at least 8; the index holds at most 7/8 of them, so every probe
+  // run ends at an empty slot.
   explicit OrderIndex(std::uint32_t slots)
       : slots_(static_cast<Slot*>(std::calloc(slots, sizeof(Slot)))),
         mask_(slots - 1),
         shift_(64 - static_cast<unsigned>(std::countr_zero(slots))),
         limit_(slots - slots / 8) {
-    if (slots < 2 || (slots & (slots - 1)) != 0) {
-      throw std::invalid_argument("index slots must be a power of two");
+    if (slots < 8 || (slots & (slots - 1)) != 0) {
+      throw std::invalid_argument("index slots must be a power of two of at least 8");
     }
     if (!slots_) throw std::bad_alloc{};
   }

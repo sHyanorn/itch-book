@@ -15,7 +15,7 @@ namespace itchbook {
 namespace {
 
 constexpr const char* kUsage =
-    "usage: itchbook check FILE [--out PATH]\n"
+    "usage: itchbook check FILE [--out PATH] [--market Q|B] [--levels map|sorted|array]\n"
     "       itchbook inflate FILE --out PATH\n";
 
 struct Args {
@@ -83,13 +83,7 @@ std::optional<char> market_of(const Args& a) {
 
 int check(const Args& a, const AppContext& ctx) {
   CheckOptions options{ctx.handler, a.levels};
-  const auto market = market_of(a);
-  if (!market) {
-    std::fputs("itchbook: cannot tell the market from the file name; give --market Q or B\n",
-               stderr);
-    return 2;
-  }
-  options.handler.market = *market;
+  options.handler.market = *market_of(a);  // run_app checked that there is one
   const CheckResult r = run_check(a.file, options);
   const std::string report = check_report(r, a.file) + "\n";
   if (a.out) {
@@ -127,6 +121,11 @@ int run_app(const std::vector<std::string>& args, const AppContext& ctx) {
   const auto a = parse(args);
   if (!a) {
     std::fputs(kUsage, stderr);
+    return 2;
+  }
+  if (a->command == "check" && !market_of(*a)) {
+    std::fputs("itchbook: cannot tell the market from the file name; give --market Q or B\n",
+               stderr);
     return 2;
   }
   try {

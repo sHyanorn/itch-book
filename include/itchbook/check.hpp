@@ -47,6 +47,7 @@ struct BookResult {
   std::uint64_t a3_head = 0;
   std::uint64_t peak_live = 0;
   std::uint64_t live_at_end = 0;
+  std::uint64_t zero_share_orders = 0;
   std::vector<EventDigest> digests;
 };
 

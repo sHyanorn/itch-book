@@ -111,6 +111,7 @@ void read_file(CheckResult& r, const std::string& path, const HandlerConfig& con
   b.a3_head = handler->a3_head;
   b.peak_live = handler->pool().peak();
   b.live_at_end = handler->pool().live();
+  b.zero_share_orders = handler->zero_share_orders;
   b.digests.assign(handler->digests.begin(),
                    handler->digests.begin() + static_cast<std::ptrdiff_t>(handler->digest_count));
 }
@@ -144,13 +145,12 @@ std::string trimmed(const Symbol& s) {
 
 std::string type_name(char t) { return std::string(1, t); }
 
-// R-a (PROTOCOL.md 4.5). The crossed-or-locked failures become K3 or K4 once R-b has run, so this
-// report gives no R-a status beyond "not run".
+// R-a (PROTOCOL.md 4.5). Crossed-or-locked failures become K3 or K4 only once R-b has run; until
+// then R-a is met only if there are none, and not met if A1 failed or a K4 exists without them.
 void write_book(Json& j, const CheckResult& r) {
   const BookResult& b = r.book;
   const Completeness& c = r.completeness;
   j.begin_object("r_a").value("levels", to_string(b.levels));
-  if (!r.completed() || r.overall() != Status::kMet) j.value("status", to_string(Status::kNotRun));
   static constexpr const char* kKinds[] = {"unknown_reference", "other_locate", "too_many_shares",
                                            "reference_already_live"};
   std::uint64_t a1_total = 0;
@@ -175,6 +175,17 @@ void write_book(Json& j, const CheckResult& r) {
     sum.crossed += s.crossed;
     sum.k4 += s.k4;
   }
+  if (!r.completed() || r.overall() != Status::kMet) {
+    j.value("status", to_string(Status::kNotRun))
+        .value("reason", "completeness not met or run stopped");
+  } else if (a1_total > 0 || sum.k4 > 0) {
+    j.value("status", to_string(Status::kNotMet));
+  } else if (sum.crossed > 0) {
+    j.value("status", to_string(Status::kNotRun))
+        .value("reason", "crossed-or-locked failures await R-b");
+  } else {
+    j.value("status", to_string(Status::kMet));
+  }
   const auto write_ra = [&j](const SymbolRa& s) {
     j.value("executed_passing_a1", s.executed).value("a2_pass", s.a2_pass);
     j.value("k1", s.k1).value("k2", s.k2).value("crossed_or_locked_pending_r_b", s.crossed);
@@ -193,6 +204,7 @@ void write_book(Json& j, const CheckResult& r) {
   for (const char t : {'P', 'Q', 'B'})
     j.value(type_name(t), c.by_type[kTypeIndex[static_cast<unsigned char>(t)]]);
   j.end_object();
+  j.value("zero_share_orders", b.zero_share_orders);
   j.value("peak_live_orders", b.peak_live).value("live_orders_after_last_message", b.live_at_end);
   j.begin_array("by_symbol");
   for (std::size_t l = 0; l < b.ra.size(); ++l) {

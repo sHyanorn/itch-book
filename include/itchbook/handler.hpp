@@ -107,6 +107,8 @@ class Handler {
   std::array<std::array<std::uint64_t, 2>, 2> c_counts{};  // C passing A1: [printable 'Y'][at best]
   std::uint64_t a3_head = 0;  // E passing A2 whose order was at the head of its queue
   std::uint64_t added = 0, removed = 0;
+  std::uint64_t zero_share_orders = 0;  // A, F or U with 0 shares: kept live, as SPEC.md 7 says
+                                        // nothing else about them; reported
   std::array<EventDigest, 32> digests{};
   std::size_t digest_count = 0;
 
@@ -240,11 +242,14 @@ void Handler<L>::add(const Header& h, std::size_t type, std::uint64_t ref, char 
 template <template <class> class L>
 void Handler<L>::insert_order(std::uint16_t locate, std::uint64_t ref, char side,
                               std::uint32_t shares, std::uint32_t price) {
-  // Each step that can run out of capacity comes before any change, so a CapacityError leaves the
-  // books as they were.
+  // Each step that can run out of capacity comes before any change, so a CapacityError leaves every
+  // live order in its queue. A U whose new order does not fit has already removed the original;
+  // the run stops there either way.
   touch(locate);
   index_.ensure_room();
+  const std::uint32_t peak = pool_.peak();
   const std::uint32_t slot = pool_.allocate();
+  if (shares == 0) ++zero_share_orders;
   Order& o = pool_[slot];
   o = {ref, price, shares, kNil, kNil, locate, side};
   with_side(books_[locate], side, [&](auto& levels) {
@@ -254,6 +259,8 @@ void Handler<L>::insert_order(std::uint16_t locate, std::uint64_t ref, char side
         level = &levels.insert(price);
       } catch (const CapacityError&) {
         pool_.release(slot);
+        pool_.restore_peak(peak);
+        if (shares == 0) --zero_share_orders;
         throw;
       }
     }
@@ -382,7 +389,17 @@ void Handler<L>::check_invariants() const {
   for (const std::uint16_t locate : touched_) {
     const auto check_side = [&](const auto& levels, char side) {
       std::size_t levels_seen = 0;
+      std::uint32_t last_price = 0;
       levels.for_each([&](const Level& level) {
+        // Strictly from the best price to the worst: one level per price, best() first.
+        if (levels_seen == 0 && levels.best() != &level) {
+          fail(locate, side, level.price, "best() is not the first level");
+        }
+        if (levels_seen > 0 &&
+            (side == 'B' ? level.price >= last_price : level.price <= last_price)) {
+          fail(locate, side, level.price, "levels out of order or repeated");
+        }
+        last_price = level.price;
         ++levels_seen;
         if (level.count == 0) fail(locate, side, level.price, "empty level");
         std::uint32_t n = 0, prev = kNil;
@@ -434,7 +451,9 @@ std::uint64_t Handler<L>::digest() const {
         mix(level.price);
         mix(level.total);
         mix(level.count);
+        std::uint32_t n = 0;
         for (std::uint32_t s = level.head; s != kNil; s = pool_[s].next) {
+          if (++n > level.count) throw InvariantError("queue longer than its count in digest()");
           mix(pool_[s].ref);
           mix(pool_[s].shares);
         }
@@ -463,7 +482,7 @@ void Handler<L>::reset() {
   index_.clear();
   a1 = {};
   c_counts = {};
-  a3_head = added = removed = 0;
+  a3_head = added = removed = zero_share_orders = 0;
   digest_count = 0;
   market_open_ = market_closed_ = false;
 }
